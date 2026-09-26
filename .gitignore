@@ -1,0 +1,37 @@
+# ─────────────── Python ───────────────
+python/.venv/
+**/__pycache__/
+*.pyc
+*.pyo
+
+# ─────────────── PoseStream data/models (regenerable / large) ───────────────
+# MediaPipe .task models are kept (small, needed). Uncomment to exclude:
+# python/models/*.task
+
+# H3WB dataset (~1GB, download separately)
+Datasets/
+# third-party copyrighted PDFs — not redistributed
+Research Papers/
+
+# ─────────────── Unity (only Assets/Packages/ProjectSettings are tracked) ───────────────
+unity-project/Library/
+unity-project/Temp/
+unity-project/Obj/
+unity-project/Logs/
+unity-project/UserSettings/
+unity-project/Build/
+unity-project/Builds/
+unity-project/[Bb]uild/
+unity-project/.vs/
+unity-project/*.csproj
+unity-project/*.sln
+
+# ─────────────── OS / editor ───────────────
+Thumbs.db
+Desktop.ini
+.DS_Store
+.vscode/
+
+# unused legacy avatar (52MB) — kept in live Unity project, not in repo
+unity-project/Assets/Models/Idle.fbx
+unity-project/Assets/Models/Idle.fbx.meta

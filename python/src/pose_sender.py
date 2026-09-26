@@ -1,0 +1,297 @@
+"""
+PoseStream - POSE SENDER v2  (Holistic: body + hands + neck, smoothed)
+======================================================================
+Upgrades over v1:
+  * HolisticLandmarker  -> body (33) + LEFT hand (21) + RIGHT hand (21)
+  * derived NECK point  (midpoint of the two shoulders) so the avatar's
+    head/neck can turn & tilt
+  * only a single nose dot drawn instead of the dense face mesh
+  * One Euro Filter smoothing -> the jitter is gone
+  * richer packet: {t, pose[33], neck, lhand[21], rhand[21]}
+
+Needs model:  python/models/holistic_landmarker.task
+Run (from the `python` folder):
+    .venv\\Scripts\\python.exe src\\pose_sender.py       (ESC to quit)
+"""
+
+import os
+import sys
+import time
+import socket
+import json
+
+import cv2
+import numpy as np
+import mediapipe as mp
+from mediapipe.tasks import python as mp_python
+from mediapipe.tasks.python import vision
+
+from one_euro import OneEuroFilter          # our jitter filter (same folder)
+from camera import open_camera              # asks which camera to use
+
+# ---- add src/ to import path so `from one_euro import ...` works anywhere ----
+# (kept simple: we run from the project, and src is the working import root)
+
+# --------------------------------------------------------------------------
+# UDP pipe to Unity
+# --------------------------------------------------------------------------
+UDP_IP, UDP_PORT = "127.0.0.1", 5005
+sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+
+# --------------------------------------------------------------------------
+# Holistic model
+# --------------------------------------------------------------------------
+HERE  = os.path.dirname(os.path.abspath(__file__))
+MODEL = os.path.join(HERE, "..", "models", "holistic_landmarker.task")
+if not os.path.exists(MODEL):
+    raise SystemExit(f"Model not found: {MODEL}\nDownload holistic_landmarker.task into python/models/.")
+
+options = vision.HolisticLandmarkerOptions(
+    base_options=mp_python.BaseOptions(model_asset_path=MODEL),
+    running_mode=vision.RunningMode.VIDEO,
+    min_pose_detection_confidence=0.5,
+    min_pose_landmarks_confidence=0.5,
+    min_hand_landmarks_confidence=0.5,
+)
+landmarker = vision.HolisticLandmarker.create_from_options(options)
+
+# --------------------------------------------------------------------------
+# Optional standalone HAND model = the HYBRID fallback. Holistic only finds
+# hands via the pose wrist, so if your arm is out of frame it misses them.
+# This model scans the WHOLE frame independently and fills those gaps. It only
+# runs on frames where Holistic is missing a hand, so normal FPS is unaffected.
+# --------------------------------------------------------------------------
+HAND_MODEL = os.path.join(HERE, "..", "models", "hand_landmarker.task")
+SWAP_HANDEDNESS = False    # set True if fallback hands appear on the wrong side
+hand_lm = None
+if os.path.exists(HAND_MODEL):
+    hand_lm = vision.HandLandmarker.create_from_options(
+        vision.HandLandmarkerOptions(
+            base_options=mp_python.BaseOptions(model_asset_path=HAND_MODEL),
+            running_mode=vision.RunningMode.VIDEO,
+            num_hands=2,
+            min_hand_detection_confidence=0.5,
+        ))
+    print("Hand fallback: ON")
+else:
+    print("Hand fallback: OFF (models/hand_landmarker.task not found yet)")
+
+# --------------------------------------------------------------------------
+# Drawing wiring (indices). Face 0..10 is skipped on purpose -> less clutter.
+# --------------------------------------------------------------------------
+BODY_CONNECTIONS = [
+    (11,12),(11,13),(13,15),(12,14),(14,16),           # arms + shoulders
+    (11,23),(12,24),(23,24),                            # torso
+    (23,25),(25,27),(27,29),(27,31),(29,31),           # left leg
+    (24,26),(26,28),(28,30),(28,32),(30,32),           # right leg
+]
+HAND_CONNECTIONS = [
+    (0,1),(1,2),(2,3),(3,4),          # thumb
+    (0,5),(5,6),(6,7),(7,8),          # index
+    (5,9),(9,10),(10,11),(11,12),     # middle
+    (9,13),(13,14),(14,15),(15,16),   # ring
+    (13,17),(17,18),(18,19),(19,20),(0,17),  # pinky + palm
+]
+NOSE, L_EAR, R_EAR, L_SH, R_SH, L_WRIST, R_WRIST = 0, 7, 8, 11, 12, 15, 16
+
+# --------------------------------------------------------------------------
+# One Euro Filters (one per stream). min_cutoff low = smooth when still;
+# beta higher = stays snappy when you move fast.
+# --------------------------------------------------------------------------
+# world-space filters -> smooth the DATA sent to Unity
+f_pose  = OneEuroFilter(min_cutoff=0.8, beta=0.4)
+f_lhand = OneEuroFilter(min_cutoff=1.2, beta=0.6)
+f_rhand = OneEuroFilter(min_cutoff=1.2, beta=0.6)
+# pixel-space filters -> smooth the on-screen DRAWING (this is what kills the
+# visible wrist jitter; previously the preview used raw unfiltered points)
+f_pose_px  = OneEuroFilter(min_cutoff=0.6, beta=0.4)
+f_lhand_px = OneEuroFilter(min_cutoff=0.8, beta=0.5)
+f_rhand_px = OneEuroFilter(min_cutoff=0.8, beta=0.5)
+
+def flat(lms):
+    # Holistic returns a flat list of landmarks (single person). Guard in case
+    # a MediaPipe version nests them per-person (like PoseLandmarker does).
+    if lms and isinstance(lms[0], (list, tuple)):
+        return lms[0]
+    return lms
+
+def xyz(landmarks):
+    return np.array([[l.x, l.y, l.z] for l in landmarks], dtype=float)
+
+def as_objs(arr, vis=None):
+    out = []
+    for i in range(len(arr)):
+        d = {"x": round(float(arr[i,0]),4), "y": round(float(arr[i,1]),4), "z": round(float(arr[i,2]),4)}
+        if vis is not None:
+            d["v"] = round(float(vis[i]), 3)
+        out.append(d)
+    return out
+
+# --------------------------------------------------------------------------
+# ---- PERFORMANCE KNOBS (raise for quality, lower for speed) ----
+PROC_W, PROC_H = 960, 540      # capture/inference resolution. Higher = sharper but
+                               # more CPU. Wi-Fi (Iriun) is the lag bottleneck, NOT
+                               # a local USB/laptop cam -- so on the laptop cam you
+                               # can go 1280,720 comfortably. Watch the FPS readout.
+HAND_FALLBACK_EVERY = 3        # run the standalone hand model only every N frames
+                               # (hold-last-pose covers the gaps). 1 = every frame.
+
+preferred = int(sys.argv[1]) if len(sys.argv) > 1 else None   # 1-based cam number; skips prompt
+cap, CAM = open_camera(preferred, width=PROC_W, height=PROC_H)  # asks which camera
+if not cap.isOpened():
+    raise SystemExit(f"Could not open the selected camera (OpenCV index {CAM}). Run list_cameras.py.")
+print(f"Streaming holistic pose -> {UDP_IP}:{UDP_PORT}.  ESC to quit.")
+
+WIN = "PoseStream - press ESC to quit"
+cv2.namedWindow(WIN, cv2.WINDOW_NORMAL)
+cv2.setWindowProperty(WIN, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_FULLSCREEN)
+
+frame_ts = 0
+frame_count = 0
+loop_i = 0
+last_print = time.perf_counter()
+# ---- occlusion handling: hold a hand's last pose briefly when it disappears,
+# instead of the hand vanishing/snapping. Gray = a held (estimated) pose. ----
+HOLD_S = 0.5                          # how long to keep the last pose (seconds)
+HELD_COLOR = (120, 120, 120)          # gray = HELD / estimated (occluded)
+hand_hold = {"lhand": {"objs": None, "px": None, "t": -1e9},
+             "rhand": {"objs": None, "px": None, "t": -1e9}}
+try:
+    while True:
+        ok, frame = cap.read()
+        if not ok:
+            break
+        loop_i += 1
+        frame = cv2.flip(frame, 1)
+        rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+        mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
+        frame_ts += 33
+        result = landmarker.detect_for_video(mp_image, frame_ts)
+
+        now = time.perf_counter()                     # seconds, for the filter
+        h, w = frame.shape[:2]
+        payload = {"t": int(time.time()*1000), "pose": [], "neck": None,
+                   "lhand": [], "rhand": []}
+        pts = None                                     # pose pixel points (if any)
+
+        # ---------------- BODY ----------------
+        # Only trust the body when the SHOULDERS are actually visible. If you
+        # show just a hand (no torso/head), MediaPipe hallucinates a whole body
+        # onto it -- so we gate on shoulder visibility and otherwise treat the
+        # body as "not in frame". Hands still track independently.
+        world = flat(result.pose_world_landmarks) if result.pose_world_landmarks else None
+        vis = np.array([l.visibility for l in world]) if world else None
+        body_present = bool(world) and vis[L_SH] > 0.6 and vis[R_SH] > 0.6
+
+        if body_present:
+            pw = f_pose(xyz(world).reshape(-1), now).reshape(-1, 3)   # smoothed
+            payload["pose"] = as_objs(pw, vis)
+            # NECK = midpoint of the shoulders (smoothed, since pw is smoothed)
+            neck = (pw[L_SH] + pw[R_SH]) / 2.0
+            payload["neck"] = {"x": round(float(neck[0]),4),
+                               "y": round(float(neck[1]),4),
+                               "z": round(float(neck[2]),4)}
+
+            # draw body from SMOOTHED image points (this removes the visible jitter)
+            px = flat(result.pose_landmarks)
+            pn = np.array([[l.x, l.y] for l in px], dtype=float)
+            pnf = f_pose_px(pn.reshape(-1), now).reshape(-1, 2)
+            pts = [(int(x*w), int(y*h)) for x, y in pnf]
+            for a, b in BODY_CONNECTIONS:
+                cv2.line(frame, pts[a], pts[b], (0,200,255), 2)
+            # neck line: shoulders-midpoint -> nose
+            neck_px = ((pts[L_SH][0]+pts[R_SH][0])//2, (pts[L_SH][1]+pts[R_SH][1])//2)
+            cv2.line(frame, neck_px, pts[NOSE], (0,200,255), 2)
+            # HEAD MOVEMENT indicator: ear-ear line (tilt/roll) + facing arrow (turn/yaw)
+            earL, earR, nose = pts[L_EAR], pts[R_EAR], pts[NOSE]
+            cv2.line(frame, earL, earR, (0,255,0), 2)
+            ear_mid = ((earL[0]+earR[0])//2, (earL[1]+earR[1])//2)
+            tip = (nose[0] + (nose[0]-ear_mid[0]), nose[1] + (nose[1]-ear_mid[1]))
+            cv2.arrowedLine(frame, ear_mid, tip, (0,255,0), 2, tipLength=0.35)
+            cv2.circle(frame, neck_px, 5, (255,255,0), -1)     # neck = cyan
+            cv2.circle(frame, pts[NOSE], 5, (0,255,0), -1)     # nose = green
+            cv2.circle(frame, pts[R_WRIST], 8, (0,0,255), -1)  # right wrist = red
+        else:
+            f_pose.reset()
+            cv2.putText(frame, "body not in frame - step back so head & shoulders show",
+                        (12, h - 16), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 255), 2)
+
+        # ---------------- HANDS (Holistic first, standalone fallback) ----------
+        hands = {
+            "lhand": {"world": flat(getattr(result, "left_hand_world_landmarks", None)),
+                      "img":   flat(getattr(result, "left_hand_landmarks", None)),
+                      "filt": f_lhand, "filt_px": f_lhand_px,
+                      "color": (255, 150, 0), "wrist": L_WRIST, "anchored": True},
+            "rhand": {"world": flat(getattr(result, "right_hand_world_landmarks", None)),
+                      "img":   flat(getattr(result, "right_hand_landmarks", None)),
+                      "filt": f_rhand, "filt_px": f_rhand_px,
+                      "color": (150, 0, 255), "wrist": R_WRIST, "anchored": True},
+        }
+        # If Holistic missed a hand (wrist/arm out of frame), scan the whole
+        # frame with the standalone hand model and fill the gap.
+        if (hand_lm is not None and loop_i % HAND_FALLBACK_EVERY == 0
+                and (not hands["lhand"]["world"] or not hands["rhand"]["world"])):
+            hres = hand_lm.detect_for_video(mp_image, frame_ts)
+            for hw, hi, handed in zip(hres.hand_world_landmarks, hres.hand_landmarks, hres.handedness):
+                is_left = (handed[0].category_name == "Left") != SWAP_HANDEDNESS
+                key = "lhand" if is_left else "rhand"
+                if not hands[key]["world"]:            # only fill what Holistic missed
+                    hands[key]["world"] = hw
+                    hands[key]["img"] = hi
+                    hands[key]["anchored"] = False     # no arm to bridge to
+                    hands[key]["color"] = (0, 220, 220)  # cyan = came from fallback
+
+        def draw_hand(hp, color, anchored, wrist_idx):
+            if hp is None:
+                return
+            if pts is not None and anchored:                   # bridge arm -> hand
+                cv2.line(frame, pts[wrist_idx], hp[0], color, 2)
+            for a, b in HAND_CONNECTIONS:
+                cv2.line(frame, hp[a], hp[b], color, 2)
+            for (x, y) in hp:
+                cv2.circle(frame, (x, y), 3, color, -1)
+
+        for key, hd in hands.items():
+            wl, il = hd["world"], hd["img"]
+            hold = hand_hold[key]
+            if wl:                                             # --- hand SEEN this frame ---
+                hw = hd["filt"](xyz(wl).reshape(-1), now).reshape(-1, 3)
+                objs = as_objs(hw)
+                payload[key] = objs
+                hp = None
+                if il:
+                    hn = np.array([[l.x, l.y] for l in il], dtype=float)
+                    hp = [(int(x*w), int(y*h))
+                          for x, y in hd["filt_px"](hn.reshape(-1), now).reshape(-1, 2)]
+                    draw_hand(hp, hd["color"], hd["anchored"], hd["wrist"])
+                hold["objs"], hold["px"], hold["t"] = objs, hp, now   # remember last-good
+            elif hold["objs"] is not None and (now - hold["t"]) <= HOLD_S:
+                # --- hand OCCLUDED but within grace -> HOLD its last pose ---
+                payload[key] = hold["objs"]                    # resend the frozen pose
+                draw_hand(hold["px"], HELD_COLOR, False, hd["wrist"])  # gray = held
+            else:                                              # --- gone too long -> release ---
+                hold["objs"] = hold["px"] = None
+                hd["filt"].reset(); hd["filt_px"].reset()
+
+        # ---------------- SEND (body OR any hand present) ----------------
+        if payload["pose"] or payload["lhand"] or payload["rhand"]:
+            sock.sendto(json.dumps(payload).encode("utf-8"), (UDP_IP, UDP_PORT))
+            frame_count += 1
+            if frame_count % 30 == 0:
+                fps = 30.0 / max(time.perf_counter() - last_print, 1e-6)
+                last_print = time.perf_counter()
+                nh = (1 if payload["lhand"] else 0) + (1 if payload["rhand"] else 0)
+                body = "yes" if payload["pose"] else "no"
+                print(f"frame {frame_count:5d} | {fps:4.1f} fps | body: {body} | hands: {nh}")
+
+        cv2.imshow(WIN, frame)
+        if cv2.waitKey(1) & 0xFF == 27:
+            break
+finally:
+    cap.release()
+    cv2.destroyAllWindows()
+    landmarker.close()
+    if hand_lm is not None:
+        hand_lm.close()
+    sock.close()
+    print("Stopped cleanly.")
