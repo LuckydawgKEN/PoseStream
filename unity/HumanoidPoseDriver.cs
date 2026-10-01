@@ -28,9 +28,13 @@ public class HumanoidPoseDriver : MonoBehaviour
     public bool driveArms = true;
     public bool driveHeadSpine = true;
     public bool driveFingers = true;
-    [Tooltip("Pose the avatar into a T-pose at Start so your T-pose calibration matches it")]
+    [Tooltip("Hold the avatar in a clean T-pose until you calibrate (so a T-pose calibration lines up), then release into mirroring the moment calibration completes.")]
     public bool forceTPoseOnStart = true;
     [Range(1f, 30f)] public float smooth = 18f;
+    [Tooltip("How much to trust the noisy single-camera depth axis for arms. 0 = ignore depth (arms track the screen plane only, most stable), 1 = full 3D.")]
+    [Range(0f, 1f)] public float armDepthWeight = 0.3f;
+    [Tooltip("If MediaPipe's confidence for an arm joint is below this, HOLD that segment instead of moving to a low-confidence (often out-of-frame) guess.")]
+    [Range(0f, 1f)] public float armMinVisibility = 0.5f;
     [Tooltip("Seconds after pressing C before it captures (time to get into T-pose)")]
     public float calibrateCountdown = 3f;
     float calibAt = 0f;
@@ -51,6 +55,10 @@ public class HumanoidPoseDriver : MonoBehaviour
     // MediaPipe world coords -> Unity (Y is down in MediaPipe, so flip it)
     static Vector3 V(LM l)  => new Vector3(l.x, -l.y, l.z);
     static Vector3 V(Vec l) => new Vector3(l.x, -l.y, l.z);
+    // Hand world landmarks use the opposite depth (Z) convention, which makes
+    // fingers curl the wrong way (backward, over the back of the hand). Flip Z
+    // for hands so the curl folds toward the palm.
+    static Vector3 Vh(LM l) => new Vector3(l.x, -l.y, -l.z);
 
     // A driven segment: a bone that should point along (pB - pA).
     class Seg { public Transform bone; public int a, b; public Quaternion restRot; public Vector3 restDir; }
@@ -77,7 +85,6 @@ public class HumanoidPoseDriver : MonoBehaviour
             AddSeg(armSegs, HumanBodyBones.RightLowerArm, 14, 16);
         }
         if (driveFingers) BuildFingers();
-        if (forceTPoseOnStart) ForceTPose();
 
         running = true;
         thread = new Thread(Receive) { IsBackground = true };
@@ -129,36 +136,64 @@ public class HumanoidPoseDriver : MonoBehaviour
         try
         {
             // Bind with SO_REUSEADDR so a leaked socket from a previous Play
-            // session (very common in the Editor) doesn't block us.
+            // session (very common in the Editor) doesn't block us. We bind to
+            // LOOPBACK (127.0.0.1) specifically, not IPAddress.Any: pose_sender
+            // sends to 127.0.0.1, and Windows delivers a loopback packet to the
+            // MOST-SPECIFIC matching socket -- so a leaked 0.0.0.0 socket from a
+            // previous session can no longer shadow (steal) our packets.
             client = new UdpClient();
             client.ExclusiveAddressUse = false;
             client.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
-            client.Client.Bind(new IPEndPoint(IPAddress.Any, port));
-            Debug.Log("PoseDriver: bound & listening on UDP " + port);
+            client.Client.Bind(new IPEndPoint(IPAddress.Loopback, port));
+            // Time out the blocking Receive every 500ms so that when Stop() sets
+            // running=false, this thread wakes, sees it, and exits cleanly --
+            // releasing the socket instead of leaking it for the next session.
+            client.Client.ReceiveTimeout = 500;
+            Debug.Log("PoseDriver: bound & listening on UDP 127.0.0.1:" + port);
             var any = new IPEndPoint(IPAddress.Any, 0);
             while (running)
             {
-                byte[] data = client.Receive(ref any);
-                var p = JsonUtility.FromJson<Packet>(System.Text.Encoding.UTF8.GetString(data));
-                if (p != null) { lock (gate) { latest = p; hasData = true; } lastRecvTicks = Environment.TickCount; }
+                try
+                {
+                    byte[] data = client.Receive(ref any);
+                    var p = JsonUtility.FromJson<Packet>(System.Text.Encoding.UTF8.GetString(data));
+                    if (p != null) { lock (gate) { latest = p; hasData = true; } lastRecvTicks = Environment.TickCount; }
+                }
+                catch (SocketException) { /* recv timeout -> loop back and re-check running */ }
             }
         }
         catch (Exception e) { if (running) Debug.LogWarning("PoseDriver: " + e.Message); }
     }
 
     // -------------------------------------------------- per-frame apply
-    void Update()
+    // MUST be LateUpdate, not Update: a Humanoid Animator re-applies its pose
+    // between Update() and LateUpdate(), so driving bones in Update() gets partly
+    // overwritten (looks like the arms' range of motion is clamped). Running here,
+    // after the Animator, makes our rotations final.
+    void LateUpdate()
     {
         Packet p; lock (gate) { p = latest; }
         bool flowing = (Environment.TickCount - lastRecvTicks) < 500;
         if (!flowing || p == null || p.pose == null || p.pose.Length < 33) { calibAt = 0f; return; }
 
         if (calibAt > 0f && Time.time >= calibAt) { Calibrate(p); calibAt = 0f; }
-        if (!calibrated) return;
+        if (!calibrated)
+        {
+            // Hold a clean T-pose to calibrate against. Runs every frame (in
+            // LateUpdate, after the Animator) so it actually holds, and stops the
+            // instant `calibrated` becomes true -> mirroring takes over.
+            if (forceTPoseOnStart) ForceTPose();
+            return;
+        }
 
         if (driveArms)
             foreach (var s in armSegs)
-                Apply(s.bone, s.restDir, (V(p.pose[s.b]) - V(p.pose[s.a])), s.restRot);
+            {
+                // Low confidence usually means the joint left the frame; MediaPipe
+                // then guesses (badly, often "arm hanging down"). Hold instead.
+                if (p.pose[s.a].v < armMinVisibility || p.pose[s.b].v < armMinVisibility) continue;
+                Apply(s.bone, s.restDir, DampZ(V(p.pose[s.b]) - V(p.pose[s.a])), s.restRot);
+            }
 
         if (driveHeadSpine && head != null)
         {
@@ -183,8 +218,13 @@ public class HumanoidPoseDriver : MonoBehaviour
     {
         if (hand == null || hand.Length < 21) return;
         foreach (var s in segs)
-            Apply(s.bone, s.restDir, (V(hand[s.b]) - V(hand[s.a])), s.restRot);
+            Apply(s.bone, s.restDir, (Vh(hand[s.b]) - Vh(hand[s.a])), s.restRot);
     }
+
+    // The single-camera depth (Z) estimate is very noisy, so we shrink it for the
+    // arms -> they track the reliable screen plane (up/down/left-right) and ignore
+    // the flaky forward/back axis. armDepthWeight=1 restores full 3D.
+    Vector3 DampZ(Vector3 v) { v.z *= armDepthWeight; return v; }
 
     // rotate `bone` so its rest direction now points along `curDir`
     void Apply(Transform bone, Vector3 restDir, Vector3 curDir, Quaternion restRot)
@@ -202,7 +242,11 @@ public class HumanoidPoseDriver : MonoBehaviour
             LM[] src = SourceFor(s, p);
             if (src == null || src.Length <= Math.Max(s.a, s.b)) continue;
             s.restRot = s.bone.rotation;
-            s.restDir = (V(src[s.b]) - V(src[s.a])).normalized;
+            bool isHand = lhandSegs.Contains(s) || rhandSegs.Contains(s);
+            Vector3 dir = isHand ? (Vh(src[s.b]) - Vh(src[s.a]))     // hands: flipped-Z frame
+                                 : (V(src[s.b]) - V(src[s.a]));
+            if (armSegs.Contains(s)) dir = DampZ(dir);   // match the damping used when driving
+            s.restDir = dir.normalized;
         }
         if (head != null)
         {
@@ -260,8 +304,8 @@ public class HumanoidPoseDriver : MonoBehaviour
             calibAt = Time.time + calibrateCountdown;
     }
 
-    // Pose the avatar into a T-pose (arms horizontal) so the user's T-pose
-    // calibration matches the avatar's rest pose.
+    // Aim the arm bones horizontally into a clean T-pose. Idempotent, so it's
+    // safe to call every frame while waiting to calibrate.
     void ForceTPose()
     {
         var lua = anim.GetBoneTransform(HumanBodyBones.LeftUpperArm);

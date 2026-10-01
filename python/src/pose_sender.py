@@ -28,6 +28,7 @@ from mediapipe.tasks.python import vision
 
 from one_euro import OneEuroFilter          # our jitter filter (same folder)
 from camera import open_camera              # asks which camera to use
+from subject_lock import SubjectLock        # keeps the skeleton on ONE person
 
 # ---- add src/ to import path so `from one_euro import ...` works anywhere ----
 # (kept simple: we run from the project, and src is the working import root)
@@ -108,6 +109,10 @@ f_pose_px  = OneEuroFilter(min_cutoff=0.6, beta=0.4)
 f_lhand_px = OneEuroFilter(min_cutoff=0.8, beta=0.5)
 f_rhand_px = OneEuroFilter(min_cutoff=0.8, beta=0.5)
 
+# Keeps the skeleton glued to ONE person (see subject_lock.py). Press 'L' in the
+# preview window to re-lock onto whoever is in front of the camera right now.
+lock = SubjectLock()
+
 def flat(lms):
     # Holistic returns a flat list of landmarks (single person). Guard in case
     # a MediaPipe version nests them per-person (like PoseLandmarker does).
@@ -171,7 +176,7 @@ try:
         now = time.perf_counter()                     # seconds, for the filter
         h, w = frame.shape[:2]
         payload = {"t": int(time.time()*1000), "pose": [], "neck": None,
-                   "lhand": [], "rhand": []}
+                   "root": None, "lhand": [], "rhand": []}
         pts = None                                     # pose pixel points (if any)
 
         # ---------------- BODY ----------------
@@ -182,6 +187,19 @@ try:
         world = flat(result.pose_world_landmarks) if result.pose_world_landmarks else None
         vis = np.array([l.visibility for l in world]) if world else None
         body_present = bool(world) and vis[L_SH] > 0.6 and vis[R_SH] > 0.6
+
+        # ---------------- SUBJECT LOCK ----------------
+        # Holistic gives us ONE person but not necessarily the SAME person. Verify
+        # the body it returned is still our locked subject (continuity of torso
+        # position + apparent size). If a different body shows up, we drop this
+        # frame's body instead of letting the avatar puppet the wrong person.
+        subject_ok = True
+        if body_present:
+            _pl = flat(result.pose_landmarks)
+            subject_ok = lock.check((_pl[L_SH].x, _pl[L_SH].y),
+                                    (_pl[R_SH].x, _pl[R_SH].y), now)
+            if not subject_ok:
+                body_present = False      # -> body simply isn't sent this frame
 
         if body_present:
             pw = f_pose(xyz(world).reshape(-1), now).reshape(-1, 3)   # smoothed
@@ -197,6 +215,22 @@ try:
             pn = np.array([[l.x, l.y] for l in px], dtype=float)
             pnf = f_pose_px(pn.reshape(-1), now).reshape(-1, 2)
             pts = [(int(x*w), int(y*h)) for x, y in pnf]
+
+            # ---------------- ROOT / WHOLE-BODY TRANSLATION ----------------
+            # The WORLD landmarks are hip-centred, so they can never tell Unity
+            # WHERE you are -- only how your limbs are arranged. That is why the
+            # avatar's hips stay pinned in space.
+            # So we also send where you are IN THE FRAME, plus how large you look:
+            #    x, y : hip midpoint in normalised 0..1 frame coords  -> left/right, up/down
+            #    s    : shoulder width in the same units              -> depth proxy
+            #           (bigger = you are closer to the camera)
+            # Unity turns the CHANGE in these (vs the calibration pose) into real
+            # root movement, so the hips travel with you and the body can balance.
+            hip_mid = (pnf[23] + pnf[24]) * 0.5
+            sh_w = float(np.linalg.norm(pnf[L_SH] - pnf[R_SH]))
+            payload["root"] = {"x": round(float(hip_mid[0]), 4),
+                               "y": round(float(hip_mid[1]), 4),
+                               "s": round(sh_w, 4)}
             for a, b in BODY_CONNECTIONS:
                 cv2.line(frame, pts[a], pts[b], (0,200,255), 2)
             # neck line: shoulders-midpoint -> nose
@@ -282,11 +316,37 @@ try:
                 last_print = time.perf_counter()
                 nh = (1 if payload["lhand"] else 0) + (1 if payload["rhand"] else 0)
                 body = "yes" if payload["pose"] else "no"
-                print(f"frame {frame_count:5d} | {fps:4.1f} fps | body: {body} | hands: {nh}")
+                # Log landmark CONFIDENCE too. This lets us diagnose framing after
+                # the fact -- you can pose, walk back to the keyboard, and we read
+                # what the camera actually saw while you were standing there.
+                v_txt = ""
+                if body_present and vis is not None:
+                    v_txt = (f" | arm sh/el/wr {vis[11]:.2f}/{vis[13]:.2f}/{vis[15]:.2f}"
+                             f" | leg hip/knee/ank/toe {vis[23]:.2f}/{vis[25]:.2f}/{vis[27]:.2f}/{vis[31]:.2f}")
+                print(f"frame {frame_count:5d} | {fps:4.1f} fps | body: {body} | hands: {nh}{v_txt}")
+
+        # ---------------- SUBJECT LOCK status (top-left) ----------------
+        if not lock.locked:
+            lock_txt, lock_col = "LOCK: waiting for a person", (0, 200, 255)
+        elif subject_ok:
+            lock_txt, lock_col = "LOCK: ON (tracking you)", (0, 255, 0)
+        else:
+            lock_txt, lock_col = "LOCK: HOLDING - other person? (" + lock.last_reason + ")", (0, 0, 255)
+        cv2.putText(frame, lock_txt, (12, 28), cv2.FONT_HERSHEY_SIMPLEX, 0.7, lock_col, 2)
+        cv2.putText(frame, "L = re-lock onto me    ESC = quit", (12, 52),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.5, (200, 200, 200), 1)
 
         cv2.imshow(WIN, frame)
-        if cv2.waitKey(1) & 0xFF == 27:
+        key = cv2.waitKey(1) & 0xFF
+        if key == 27:                     # ESC
             break
+        if key in (ord('l'), ord('L')):   # force re-lock onto whoever is in frame
+            if body_present or subject_ok is False:
+                _pl2 = flat(result.pose_landmarks) if result.pose_landmarks else None
+                if _pl2:
+                    lock.force_lock((_pl2[L_SH].x, _pl2[L_SH].y),
+                                    (_pl2[R_SH].x, _pl2[R_SH].y), now)
+                    print("subject lock: re-locked onto current person")
 finally:
     cap.release()
     cv2.destroyAllWindows()
