@@ -1,6 +1,6 @@
 # PoseStream — Status
 
-**Version: v0.2.0 "First Steps"** — the release where the avatar finally moves
+**Version: v0.14.5 "First Steps"** — the release where the avatar finally moves
 *through* space (legs + root motion + ground lock), not just waves its arms.
 
 UPES Minor Project · Anuvrat Deswal, Devansh Srivastava, Tanishka Aggrawal,
