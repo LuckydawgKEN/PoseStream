@@ -35,3 +35,7 @@ Desktop.ini
 # unused legacy avatar (52MB) — kept in live Unity project, not in repo
 unity-project/Assets/Models/Idle.fbx
 unity-project/Assets/Models/Idle.fbx.meta
+
+# superseded by git history / canonical copies in unity-project/
+driver_versions/
+unity/

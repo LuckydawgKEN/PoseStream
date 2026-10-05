@@ -32,7 +32,6 @@ unity-project/          # Unity 6 project (Assets / Packages / ProjectSettings)
   Assets/Scripts/
     HumanoidPoseDriver.cs   # UDP → Humanoid rig retargeting (canonical copy)
     SkeletonViz.cs          # optional ball-and-stick "crash-dummy" view
-unity/                  # standalone copies of the driver scripts (reference)
 PoseStream_Synopsis.pptx      # project synopsis
 PoseStream_Team_Update.docx   # team handover doc
 ```
