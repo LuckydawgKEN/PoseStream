@@ -4,132 +4,135 @@
 **Team:** Anuvrat Deswal, Devansh Srivastava, Tanishka Aggrawal, Jalaj Singhal
 **Mentor:** Dr. Bhupendra Singh
 
-> This is a **proposal** — adjust names freely. The split is designed so each
-> member owns a module end to end and can answer questions on it without
-> deferring, which is what examiners actually test.
+---
+
+## 1. Module ownership
+
+| Module | Owner |
+|---|---|
+| **Python** — perception pipeline + gesture AI | **Anuvrat** |
+| **Unity** — avatar, retargeting, scene | **Jalaj** |
+| **Testing & evaluation** — benchmarks, multi-subject validation | **Devansh** |
+| **Documentation & report** | **Tanishka** |
+
+Each person owns their module end to end and answers questions on it, so nobody
+has to defer mid-viva.
 
 ---
 
-## 1. Presentation speaking split
+## 2. Presentation speaking split
 
-Synopsis deck is 14 slides. Everyone speaks; roughly equal time.
+14 slides, everyone speaks.
 
 | Slides | Section | Presenter |
 |---|---|---|
-| 1–2 | Title, Contents | **Devansh** (opens, introduces team) |
-| 3 | Abstract | **Devansh** |
-| 4 | Introduction | **Devansh** |
+| 1–2 | Title, Contents | **Tanishka** (opens, introduces team) |
+| 3 | Abstract | **Tanishka** |
+| 4 | Introduction | **Tanishka** |
 | 5 | Literature Review | **Tanishka** |
-| 6 | Problem Statement | **Tanishka** |
-| 7 | Objectives | **Tanishka** |
+| 6 | Problem Statement | **Devansh** |
+| 7 | Objectives | **Devansh** |
 | 8 | Methodology | **Anuvrat** |
 | 9 | PERT Chart / Timeline | **Jalaj** |
-| 10 | Work Completed + **live demo** | **Anuvrat** |
-| 11 | Applications | **Jalaj** |
+| 10 | Work Completed + **live demo** | **Anuvrat** (Python side) → **Jalaj** (Unity side) |
+| 11 | Applications | **Devansh** |
 | 12 | Conclusion | **Jalaj** |
-| 13 | References | **Jalaj** |
+| 13 | References | **Tanishka** |
 | 14 | Thank You / Q&A | All |
 
-**Demo note:** the live demo sits on slide 10. Whoever drives the demo should
-have rehearsed the full start sequence (sender → Play → calibrate) at least
-twice on the actual presentation machine.
-
----
-
-## 2. Module ownership
-
-Each person owns one module: they maintain it, and they field questions on it.
-
-| Module | Owner | Scope |
-|---|---|---|
-| **Perception pipeline** | Anuvrat | `pose_sender.py`, MediaPipe integration, One Euro filter, UDP protocol, camera handling, subject lock |
-| **Unity / avatar** | Anuvrat | `HumanoidPoseDriver.cs`, retargeting, calibration, root motion, ground lock, scene |
-| **Gesture AI** | Devansh | Dataset collection, training, evaluation, live inference |
-| **Testing & evaluation** | Tanishka | Benchmarks (FPS, latency, confidence), multi-subject testing, bug log |
-| **Documentation & report** | Jalaj | Final report, literature review, references, demo video |
-
-Anuvrat holds two modules because they are tightly coupled (both halves of one
-data path) — balanced by the others owning the remaining deliverables.
+**Demo:** Anuvrat starts the sender and narrates the tracking window; Jalaj takes
+over at Unity (Play, calibrate, move). Rehearse the full sequence twice on the
+actual presentation machine.
 
 ---
 
 ## 3. Remaining work, by owner
 
-This is the real work left before submission. It divides naturally.
+### Anuvrat — Python
+1. **Train the gesture classifier** (biggest gap — the code exists but has never
+   been trained)
+   - `python src/gesture/collect.py` (keys 1–5 class, SPACE record, ESC save)
+   - **Record from at least 3 people** — a single-subject model will not generalise
+   - `python src/gesture/train.py`, then `infer.py` for live prediction
+2. Improve capture quality / framing for full-body tracking
+3. Stream the gesture label through to Unity once trained
 
-### Devansh — Gesture AI *(highest value; currently untrained)*
-1. Collect the dataset: `python src/gesture/collect.py`
-   (keys 1–5 pick class, SPACE records, ESC saves)
-2. **Record from at least 3 different people** — this genuinely needs the team,
-   since a single-subject model will not generalise
-3. Train: `python src/gesture/train.py`
-4. Report accuracy + confusion matrix
-5. Demo live inference: `python src/gesture/infer.py`
+### Jalaj — Unity
+1. Learn the driver: `unity-project/Assets/Scripts/HumanoidPoseDriver.cs`
+   (see `TEAM_GUIDE.md` §5–6 for how retargeting and every setting works)
+2. Movement refinement — tune `smooth`, `moveScale*`, calibration feel
+3. Receive the gesture label (UDP 5006) and trigger something visible on the
+   avatar when a gesture fires
+4. Presentation polish: lighting, camera framing, maybe the `SkeletonViz`
+   skeleton view as a second visual
 
-> The classifier is currently **scaffolding only** — the code is written but has
-> never been trained. This is the single biggest gap in the project.
+### Devansh — Testing & evaluation
+1. **Run the benchmark tool** (`python src/benchmark.py`) across conditions:
+   ```
+   python src\benchmark.py 30 near_bright
+   python src\benchmark.py 30 far_bright
+   python src\benchmark.py 30 far_dim
+   ```
+   It appends to `data/benchmark.csv` and reports FPS, latency and per-joint
+   confidence. Turn that into the results table + a graph.
+2. **Multi-subject testing** — different heights/builds. This validates the core
+   claim that rotation-based retargeting is body-proportion independent.
+3. **Subject-lock robustness** — have someone walk through frame; count how often
+   the lock is wrongly stolen vs correctly held.
+4. **Gesture accuracy** once trained — confusion matrix, per-class accuracy.
+5. Maintain the bug/limitation log.
 
-### Tanishka — Testing & evaluation
-1. Measure and tabulate **FPS** and **end-to-end latency**
-2. Record landmark **confidence** at different distances and lighting — the
-   project's accuracy is bounded by framing, and this proves it with numbers
-3. Test with multiple subjects (different heights/builds) to show the
-   rotation-based retargeting is body-proportion independent
-4. Maintain the bug/limitation log for the report
+> On latency: quote the **estimated end-to-end** figure the tool prints, not the
+> transport number. Transport is sub-millisecond because both ends are on one
+> machine; the real delay is MediaPipe inference (~1/FPS).
 
-### Jalaj — Documentation & report
-1. Final report (use `DEVELOPMENT_REPORT.md` as the technical base)
-2. Expand the literature review — 10 papers are in `Research Papers/`
+### Tanishka — Documentation & report
+1. Final report — use `DEVELOPMENT_REPORT.md` as the technical base
+2. Literature review — 10 papers are in `Research Papers/`
 3. Add papers 07–10 to the references slide (1€ Filter, BlazePose, MediaPipe
-   Hands, MediaPipe) — these are the ones the implementation actually builds on
-4. Record and edit the **demo video** as a backup in case the live demo fails
-
-### Anuvrat — Pipeline & integration
-1. Improve capture quality / framing for full-body tracking
-2. Movement refinement
-3. Integrate the gesture output into Unity once Devansh has a trained model
-4. Maintain the repo and keep the team unblocked
+   Hands, MediaPipe) — these are what the implementation actually builds on
+4. **Record the demo video** as a backup in case the live demo fails
+5. Keep `STATUS.md` current
 
 ---
 
 ## 4. Q&A preparation
 
-Examiners ask follow-ups. Each owner should be able to answer these cold.
+Each owner should answer these without help.
 
-**Anuvrat — pipeline & Unity**
-- Why MediaPipe and not YOLO? *(3D metric landmarks + hands, real time on CPU; YOLO-pose is 2D keypoints only, no fingers. Trade-off: MediaPipe is single-person.)*
+**Anuvrat — Python / pipeline**
+- Why MediaPipe and not YOLO? *(3D metric landmarks + hands, real time on CPU; YOLO-pose gives 2D keypoints only and no fingers. Trade-off: MediaPipe is single-person.)*
+- How does the One Euro filter work? *(Speed-adaptive low-pass: smooths hard when still, lightly when moving, so it removes tremor without adding lag.)*
+- How does subject lock work? *(Continuity of torso position + apparent size — not identity.)*
+- Why is the classifier an MLP, and how did you avoid overfitting? *(Small landmark feature set; class balancing plus mirror/jitter augmentation on the training split only.)*
+
+**Jalaj — Unity**
 - Why rotations and not positions? *(Rotations are independent of limb length, so one stream drives any rig.)*
-- How does calibration work? *(Records the bone's rest rotation and your limb direction, then each frame rotates from rest direction to current.)*
-- Why does the avatar need `root` data? *(World landmarks are hip-centred, so they can never express where you are.)*
+- How does calibration work? *(Records the bone's rest rotation and your limb direction; each frame rotates from rest direction to current.)*
+- Why does the avatar need `root` data? *(MediaPipe world landmarks are hip-centred, so they can never express where you are standing.)*
+- How do you stop it floating? *(Ground lock — after all rotations, push the body so the lowest foot sits at standing height.)*
 
-**Devansh — gesture AI**
-- What model and why? *(MLP on landmark features — small dataset, fast, runs live.)*
-- How did you avoid overfitting? *(Class balancing, mirror + jitter augmentation applied to the training split only.)*
-- What's the accuracy, and where does it fail?
-
-**Tanishka — evaluation**
-- What FPS and latency do you achieve?
-- What limits accuracy? *(Camera framing — quote the confidence numbers.)*
+**Devansh — Testing**
+- What FPS and latency do you achieve? *(Quote measured numbers from `benchmark.csv`.)*
+- What limits accuracy? *(Camera framing — quote the confidence figures: shoulder ~1.00, knee ~0.94 standing back, ankle ~0.48.)*
 - How did you validate across body types?
 
-**Jalaj — context**
+**Tanishka — Context**
 - How does this compare to VNect / VideoPose3D / HMR?
-- What are the applications and limitations?
+- What are the applications and the limitations?
 
 ---
 
 ## 5. Be straight about these
 
-If asked, these are the honest answers. Do not overclaim — a confident wrong
-claim is worse than a known limitation.
+A confident wrong claim is worse than a known limitation — every item here has a
+credible "future work" answer.
 
 | Question | Honest answer |
 |---|---|
 | Is gesture recognition working? | Code is complete; **not yet trained** |
-| Do you have face recognition? | **No.** Subject lock uses position/size continuity, not identity |
+| Do you have face recognition? | **No.** Subject lock is position/size continuity, not identity |
 | Does it track legs and feet? | Legs yes with full-body framing; **feet/ankles unreliable** from a desk webcam |
 | Does it capture wrist rotation? | **No** — palm roll is unrecoverable from a single camera |
 | Is it multi-person? | **No** — MediaPipe Holistic is single-person by design |
-
-Every one of these has a credible "future work" answer, which is a stronger
-position than pretending the limitation does not exist.
+| What is your latency? | Quote **end-to-end** (~1/FPS + transport), not transport alone |
