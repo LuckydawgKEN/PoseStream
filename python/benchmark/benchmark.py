@@ -33,7 +33,7 @@ import time
 
 PORT = 5005
 HERE = os.path.dirname(os.path.abspath(__file__))
-OUT = os.path.join(HERE, "..", "data", "benchmark.csv")
+OUT = os.path.join(HERE, "results", "benchmark.csv")
 
 DURATION = float(sys.argv[1]) if len(sys.argv) > 1 else 30.0
 LABEL = sys.argv[2] if len(sys.argv) > 2 else "default"

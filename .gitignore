@@ -39,3 +39,11 @@ unity-project/Assets/Models/Idle.fbx.meta
 # superseded by git history / canonical copies in unity-project/
 driver_versions/
 unity/
+
+# zipped copies of the papers slip past the "Research Papers/" rule
+Research Papers*.zip
+*.zip
+
+# LibreOffice/Office lock files
+.~lock.*#
+~$*

@@ -1,0 +1,2 @@
+label,seconds,packets,fps,transport_ms,transport_median_ms,transport_p95_ms,est_end_to_end_ms,shoulder,elbow,wrist,hip,knee,ankle,toe
+near_keyboard,15.0,184,12.26,12.9,0.9,50.7,94,0.983,0.384,0.326,0.046,0.038,0.011,0.017

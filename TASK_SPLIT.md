@@ -67,19 +67,20 @@ actual presentation machine.
    skeleton view as a second visual
 
 ### Devansh — Testing & evaluation
-1. **Run the benchmark tool** (`python src/benchmark.py`) across conditions:
+1. **Run the benchmark tool** (`python benchmark/benchmark.py`) across conditions:
    ```
    python src\benchmark.py 30 near_bright
    python src\benchmark.py 30 far_bright
    python src\benchmark.py 30 far_dim
    ```
-   It appends to `data/benchmark.csv` and reports FPS, latency and per-joint
+   It appends to `benchmark/results/benchmark.csv` and reports FPS, latency and per-joint
    confidence. Then build the report assets:
    ```
-   python srceport_benchmark.py
+   python src
+eport_benchmark.py
    ```
-   which writes `data/benchmark_table.md` (paste into the report) and
-   `data/benchmark_chart.png` (put on the results slide).
+   which writes `benchmark/results/benchmark_table.md` (paste into the report) and
+   `benchmark/results/benchmark_chart.png` (put on the results slide).
 2. **Multi-subject testing** — different heights/builds. This validates the core
    claim that rotation-based retargeting is body-proportion independent.
 3. **Subject-lock robustness** — have someone walk through frame; count how often

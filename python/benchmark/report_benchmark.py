@@ -22,9 +22,9 @@ matplotlib.use("Agg")           # no window, just write the file
 import matplotlib.pyplot as plt
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-CSV = os.path.join(HERE, "..", "data", "benchmark.csv")
-OUT_MD = os.path.join(HERE, "..", "data", "benchmark_table.md")
-OUT_PNG = os.path.join(HERE, "..", "data", "benchmark_chart.png")
+CSV = os.path.join(HERE, "results", "benchmark.csv")
+OUT_MD = os.path.join(HERE, "results", "benchmark_table.md")
+OUT_PNG = os.path.join(HERE, "results", "benchmark_chart.png")
 
 if not os.path.exists(CSV):
     sys.exit("No data/benchmark.csv yet. Run benchmark.py first.")
