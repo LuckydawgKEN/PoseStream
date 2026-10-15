@@ -74,7 +74,12 @@ actual presentation machine.
    python src\benchmark.py 30 far_dim
    ```
    It appends to `data/benchmark.csv` and reports FPS, latency and per-joint
-   confidence. Turn that into the results table + a graph.
+   confidence. Then build the report assets:
+   ```
+   python srceport_benchmark.py
+   ```
+   which writes `data/benchmark_table.md` (paste into the report) and
+   `data/benchmark_chart.png` (put on the results slide).
 2. **Multi-subject testing** — different heights/builds. This validates the core
    claim that rotation-based retargeting is body-proportion independent.
 3. **Subject-lock robustness** — have someone walk through frame; count how often
