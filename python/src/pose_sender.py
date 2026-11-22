@@ -43,7 +43,20 @@ sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 # Holistic model
 # --------------------------------------------------------------------------
 HERE  = os.path.dirname(os.path.abspath(__file__))
-MODEL = os.path.join(HERE, "..", "models", "holistic_landmarker.task")
+
+
+def res(*parts):
+    """Locate a bundled data file.
+
+    Running from source, data lives at  python/<parts>.
+    Frozen by PyInstaller, it is unpacked next to the exe under sys._MEIPASS.
+    Using this everywhere means the same code works both ways.
+    """
+    if getattr(sys, "frozen", False):
+        return os.path.join(sys._MEIPASS, *parts)
+    return os.path.join(HERE, "..", *parts)
+
+MODEL = res("models", "holistic_landmarker.task")
 if not os.path.exists(MODEL):
     raise SystemExit(f"Model not found: {MODEL}\nDownload holistic_landmarker.task into python/models/.")
 
@@ -62,7 +75,7 @@ landmarker = vision.HolisticLandmarker.create_from_options(options)
 # This model scans the WHOLE frame independently and fills those gaps. It only
 # runs on frames where Holistic is missing a hand, so normal FPS is unaffected.
 # --------------------------------------------------------------------------
-HAND_MODEL = os.path.join(HERE, "..", "models", "hand_landmarker.task")
+HAND_MODEL = res("models", "hand_landmarker.task")
 SWAP_HANDEDNESS = False    # set True if fallback hands appear on the wrong side
 hand_lm = None
 if os.path.exists(HAND_MODEL):
@@ -104,7 +117,7 @@ HAND_EVERY = 3        # split mode: refresh hands every N frames; reuse in betwe
 
 pose_lm = None
 if BACKEND == "split":
-    POSE_MODEL = os.path.join(HERE, "..", "models", "pose_landmarker_lite.task")
+    POSE_MODEL = res("models", "pose_landmarker_lite.task")
     if not os.path.exists(POSE_MODEL):
         print("pose_landmarker_lite.task missing -> falling back to holistic")
         BACKEND = "holistic"

@@ -14,6 +14,8 @@ actually takes, with the unknowns measured rather than guessed.
 | Build time | **550 s** (first build) |
 | Does the driver use editor-only code? | **No** — `HumanoidPoseDriver.cs` has zero `UnityEditor` references |
 | Target platform | StandaloneWindows64, already set |
+| **Can MediaPipe be frozen with PyInstaller?** | **Yes — proven.** A frozen exe loads MediaPipe 1.0.1, resolves bundled `.task` models via `sys._MEIPASS`, opens the camera and streams UDP |
+| Frozen vision bundle size | **382 MB** (onedir) |
 
 So the avatar half is app-ready today. The work is everything around it.
 
@@ -57,18 +59,21 @@ naming in the report precisely *because* Sentis makes it credible.
 | 1 | Unity build settings polish: window mode, resolution, product name, icon | 1–2 h | low |
 | 2 | Remove `com.unity.ai.inference` (unused; costs 14 MB DirectML + most of the 9-min build) | 30 min | low |
 | 3 | ~~Runtime recorder~~ — **DROPPED.** Decision: recording stays an Editor-only authoring feature, stated as a limitation in the report | — | — |
-| 4 | **PyInstaller bundle** of `pose_sender.py` incl. the three `.task` models | half day | **high** |
+| 4 | ~~PyInstaller bundle~~ — **DONE & PROVEN.** Builds and runs; model paths made frozen-aware via `res()` | done | ~~high~~ resolved |
 | 5 | Camera selection without a console prompt (today it asks on stdin) | 2–3 h | medium |
 | 6 | Launcher that starts both, and shuts the vision process down on exit | 2–3 h | low |
 | 7 | Test on a **clean machine** with no Python and no dev tools | half day | **high** |
 
-**Realistic total: ~3 focused days** (was 3–4; the runtime recorder was dropped).
+**Realistic total: ~2 focused days** (runtime recorder dropped; PyInstaller now proven).
 
 ### Where it will actually hurt
 
-- **PyInstaller + MediaPipe is notoriously fiddly.** The `.task` models and
-  native DLLs must be bundled explicitly and resolved at runtime via
-  `sys._MEIPASS`, not a relative path. Budget debugging time.
+- ~~PyInstaller + MediaPipe is notoriously fiddly.~~ **Resolved.** The working
+  recipe: `--collect-all mediapipe`, plus `--add-data` for both the project's
+  `models/` folder and mediapipe's own `modules/` folder, plus `--paths src`
+  and `--hidden-import` for the local modules. `pose_sender.res()` resolves
+  data via `sys._MEIPASS` when frozen and relative paths otherwise, so the same
+  source runs both ways.
 - ~~Recording is editor-only.~~ **Resolved by decision:** recording remains an
   Editor-only authoring feature. `GameObjectRecorder` lives in `UnityEditor`
   and a real `.anim` asset cannot be written at runtime, so the app will play
@@ -76,7 +81,8 @@ naming in the report precisely *because* Sentis makes it credible.
   limitation in the report.
 - **Clean-machine testing is not optional.** PyInstaller apps routinely work on
   the dev box and fail elsewhere on a missing runtime.
-- **Size:** Unity 125 MB + Python/MediaPipe ~200 MB ≈ **300–350 MB**.
+- **Size (measured):** Unity 125 MB + frozen vision 382 MB ≈ **507 MB**. Trimming
+  `com.unity.ai.inference` and unused Python deps would reduce this.
 
 ---
 
