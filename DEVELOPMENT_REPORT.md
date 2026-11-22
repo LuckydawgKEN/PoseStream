@@ -58,6 +58,8 @@ per-character rescaling.
 | v0.13.0 | Root motion | Both |
 | v0.14.0 | Ground lock + scene presentation | Unity |
 | v0.14.5 | Stabilisation, clamps and cleanup | Both |
+| v0.15.0 | Performance: threaded capture + split detection backend | Python |
+| v0.16.0 | Take recording to a Unity AnimationClip | Unity |
 
 ### v0.1.0 — Perception pipeline
 
@@ -188,6 +190,46 @@ contact shadow contributes substantially to the sense of weight.
 
 ---
 
+### v0.15.0 — Performance
+
+The mentor asked for smoother motion. Rather than guess, each stage of the loop
+was timed. Two findings overturned the obvious assumptions:
+
+- **Lowering capture resolution did not help** — 640x360 measured *slower* than
+  960x540, because MediaPipe resizes internally to a fixed model input, so
+  capture resolution barely affects inference cost.
+- **Drawing and display were irrelevant** — the overlay cost 0.3 ms and the
+  fullscreen preview 2.6 ms, together about 5% of the frame.
+
+The actual costs were a ~29 ms blocking wait in `cap.read()` and ~31 ms of
+inference, running **sequentially**. Moving frame capture to its own thread
+overlapped them. Separately, replacing the Holistic model (which computes an
+unused 468-point face mesh and expensive hand sub-graphs that cannot be
+disabled) with `pose_landmarker_lite` every frame plus the hand model every
+third frame roughly halved the per-frame cost again.
+
+Measured, same subject and position, back to back:
+
+| | FPS | End-to-end latency |
+|---|---|---|
+| Before | 12.3 | 94 ms |
+| After | **25.3** | **41 ms** |
+
+### v0.16.0 — Take recording
+
+A performance can be captured to a real Unity `AnimationClip` via
+`GameObjectRecorder`, which samples the avatar hierarchy after the driver has
+posed it. A recorded take replays with the webcam and the Python process shut
+down, and can be placed on a Timeline or retargeted to another character.
+
+**Limitation (deliberate):** `GameObjectRecorder` is a `UnityEditor` class and a
+real `.anim` asset cannot be authored at runtime, so **recording works in the
+Unity Editor only and is not available in a standalone build**. This was
+accepted as a scope decision: the standalone application plays back and drives
+the avatar, while takes are captured in the Editor as an authoring step.
+
+---
+
 ## 4. Rejected development branch
 
 Three later driver revisions were built and then **deliberately abandoned** in
@@ -252,6 +294,17 @@ the achieved range of motion.
 
 **Monocular depth.** Depth from a single camera is inherently noisy, which limits
 forward and backward accuracy and makes limb twist unrecoverable.
+
+**Recording is Editor-only.** Takes are captured with `GameObjectRecorder`, a
+`UnityEditor` class; a real `.anim` asset cannot be written at runtime. Recording
+is therefore unavailable in a standalone build. This is a deliberate scope
+decision rather than an oversight -- the application drives and plays back the
+avatar, and recording is treated as an Editor authoring step.
+
+**Hand detection at distance.** Full-body framing puts the hands far from the
+camera, where they are small in frame; hands were detected on roughly 2% of
+frames at performing distance. Hands and legs therefore trade off against each
+other with a single fixed camera.
 
 ---
 

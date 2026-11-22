@@ -40,6 +40,7 @@ webcam -> MediaPipe Holistic -> One Euro filter -> UDP/JSON :5005 -> Unity -> ri
 | **Root motion** | Whole body travels with you (sideways + depth), clamped so it can't leave the stage |
 | **Ground lock** | Lowest foot is pinned to the floor each frame — stops floating/sinking |
 | Calibration | On-screen T-pose button (new Input System safe) |
+| **Recording** | Captures a live take to a real Unity `.anim` clip (`PoseRecorder`). **Editor-only** — see limitations |
 | Socket | `SO_REUSEADDR` bind |
 | Scene | Idle.fbx avatar, ground plane, framed camera, soft shadows |
 
@@ -59,6 +60,7 @@ webcam -> MediaPipe Holistic -> One Euro filter -> UDP/JSON :5005 -> Unity -> ri
 | **Face recognition** | **Not implemented.** Subject lock is spatio-temporal continuity, not identity. A second person in your spot at your distance can fool it |
 | **Feet / ankles** | Unreliable from a desk webcam (ankle confidence ~0.48, toes ~0.30). Thighs are solid (hip 1.00 / knee 0.94) |
 | **Wrist roll** | Not driven — palm rotation is unrecoverable from one camera |
+| **Recording in a standalone build** | Not supported. `GameObjectRecorder` is a `UnityEditor` class and a real `.anim` asset cannot be written at runtime, so takes are captured in the Editor. Deliberate scope decision |
 | **Full-body framing** | Needs distance; a head-and-shoulders shot gives no leg data at all |
 | **H3WB dataset** | Download parked; not needed for the build |
 

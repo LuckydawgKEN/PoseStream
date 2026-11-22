@@ -56,24 +56,24 @@ naming in the report precisely *because* Sentis makes it credible.
 |---|---|---|---|
 | 1 | Unity build settings polish: window mode, resolution, product name, icon | 1–2 h | low |
 | 2 | Remove `com.unity.ai.inference` (unused; costs 14 MB DirectML + most of the 9-min build) | 30 min | low |
-| 3 | **Runtime recorder** — `PoseRecorder` is editor-only, so recording does not work in a build | half day | **medium** |
+| 3 | ~~Runtime recorder~~ — **DROPPED.** Decision: recording stays an Editor-only authoring feature, stated as a limitation in the report | — | — |
 | 4 | **PyInstaller bundle** of `pose_sender.py` incl. the three `.task` models | half day | **high** |
 | 5 | Camera selection without a console prompt (today it asks on stdin) | 2–3 h | medium |
 | 6 | Launcher that starts both, and shuts the vision process down on exit | 2–3 h | low |
 | 7 | Test on a **clean machine** with no Python and no dev tools | half day | **high** |
 
-**Realistic total: 3–4 focused days.**
+**Realistic total: ~3 focused days** (was 3–4; the runtime recorder was dropped).
 
 ### Where it will actually hurt
 
 - **PyInstaller + MediaPipe is notoriously fiddly.** The `.task` models and
   native DLLs must be bundled explicitly and resolved at runtime via
   `sys._MEIPASS`, not a relative path. Budget debugging time.
-- **Recording is editor-only.** `GameObjectRecorder` lives in `UnityEditor`.
-  A build needs a runtime writer: sample bone rotations per frame and write a
-  file. Writing a real `.anim` asset is not possible at runtime, so either
-  write a simple custom/BVH format, or accept that recording stays an
-  Editor-only authoring feature and say so.
+- ~~Recording is editor-only.~~ **Resolved by decision:** recording remains an
+  Editor-only authoring feature. `GameObjectRecorder` lives in `UnityEditor`
+  and a real `.anim` asset cannot be written at runtime, so the app will play
+  back and drive the avatar but takes are captured in the Editor. Stated as a
+  limitation in the report.
 - **Clean-machine testing is not optional.** PyInstaller apps routinely work on
   the dev box and fail elsewhere on a missing runtime.
 - **Size:** Unity 125 MB + Python/MediaPipe ~200 MB ≈ **300–350 MB**.
@@ -88,8 +88,8 @@ If time is short, these three give an app that demos convincingly:
 2. **PyInstaller vision bundle** + launcher
 3. **Camera choice without a console prompt**
 
-Defer: runtime recording (keep it an Editor feature and say so), installer,
-cross-platform.
+Defer: installer, cross-platform. Runtime recording is **out of scope by
+decision**, not deferred.
 
 That yields a double-clickable Windows app, which is what was asked for.
 
@@ -99,7 +99,7 @@ That yields a double-clickable Windows app, which is what was asked for.
 
 | Decision | Options |
 |---|---|
-| Does the app need to **record**, or is Editor-only recording acceptable? | Changes task 3 from half a day to "none" |
+| ~~Does the app need to record?~~ | **DECIDED: Editor-only recording is acceptable**, documented as a limitation |
 | Should the vision preview window be **visible**? | Visible is useful for framing; hidden looks more like a product |
 | Installer, or a **zip folder**? | Zip is free; an installer is a day with Inno Setup |
 | Keep `com.unity.ai.inference`? | Removing saves ~14 MB and most of the build time |
