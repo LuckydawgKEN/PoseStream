@@ -91,10 +91,11 @@ else:
 #
 # Choose with a 3rd CLI arg:   pose_sender.py 1 960x540 holistic
 # --------------------------------------------------------------------------
-# Default is "holistic" (known-good). "split" is measurably faster when no
-# hands are in frame but its hand path is NOT yet verified - switch to it only
-# after confirming fingers still animate:  pose_sender.py 1 split
-BACKEND = "holistic"
+# Default "split": verified hand path, and measured ~2x faster at performing
+# distance (25.3 fps / 41 ms vs holistic 13.1 fps / 89 ms, same spot, same run).
+# Trade-off: holistic finds hands via the pose wrist, so it detects them
+# slightly better at distance. Switch back with:  pose_sender.py 1 holistic
+BACKEND = "split"
 for _a in sys.argv[1:]:
     if _a.lower() in ("split", "holistic"):
         BACKEND = _a.lower()
