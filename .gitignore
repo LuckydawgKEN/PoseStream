@@ -47,3 +47,7 @@ Research Papers*.zip
 # LibreOffice/Office lock files
 .~lock.*#
 ~$*
+
+# Unity standalone build output (125MB, regenerable)
+unity-project/Builds/
+Builds/
