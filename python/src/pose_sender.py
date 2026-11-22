@@ -78,6 +78,85 @@ else:
     print("Hand fallback: OFF (models/hand_landmarker.task not found yet)")
 
 # --------------------------------------------------------------------------
+# DETECTION BACKEND:  "split" (default, fast)  or  "holistic" (original)
+#
+# Holistic runs body + hands + a 468-point FACE mesh we never use, and its hand
+# sub-graphs are expensive: measured ~30 fps with no hands in frame but only
+# ~12 fps once both hands appear. Face detection cannot be disabled.
+#
+# "split" runs the cheap pose_landmarker_lite EVERY frame (body stays smooth,
+# which is what you actually see) and the standalone hand model only every
+# HAND_EVERY frames. Measured per-frame cost: PoseLite 13.7 ms, Hands 13.4 ms,
+# Holistic 17.5 ms (more with hands) -- so body-only runs much faster.
+#
+# Choose with a 3rd CLI arg:   pose_sender.py 1 960x540 holistic
+# --------------------------------------------------------------------------
+# Default is "holistic" (known-good). "split" is measurably faster when no
+# hands are in frame but its hand path is NOT yet verified - switch to it only
+# after confirming fingers still animate:  pose_sender.py 1 split
+BACKEND = "holistic"
+for _a in sys.argv[1:]:
+    if _a.lower() in ("split", "holistic"):
+        BACKEND = _a.lower()
+
+HAND_EVERY = 3        # split mode: refresh hands every N frames; reuse in between
+
+pose_lm = None
+if BACKEND == "split":
+    POSE_MODEL = os.path.join(HERE, "..", "models", "pose_landmarker_lite.task")
+    if not os.path.exists(POSE_MODEL):
+        print("pose_landmarker_lite.task missing -> falling back to holistic")
+        BACKEND = "holistic"
+    else:
+        pose_lm = vision.PoseLandmarker.create_from_options(
+            vision.PoseLandmarkerOptions(
+                base_options=mp_python.BaseOptions(model_asset_path=POSE_MODEL),
+                running_mode=vision.RunningMode.VIDEO,
+                num_poses=1,
+                min_pose_detection_confidence=0.5))
+print(f"backend: {BACKEND}")
+
+
+class _Result:
+    """Mimics the HolisticLandmarker result so the rest of the loop is unchanged."""
+    __slots__ = ("pose_world_landmarks", "pose_landmarks",
+                 "left_hand_world_landmarks", "right_hand_world_landmarks",
+                 "left_hand_landmarks", "right_hand_landmarks")
+
+    def __init__(self):
+        for f in self.__slots__:
+            setattr(self, f, None)
+
+
+_hand_cache = {"lw": None, "li": None, "rw": None, "ri": None}
+
+
+def detect_split(mp_img, ts, loop_index):
+    """Body every frame (cheap model), hands every HAND_EVERY frames."""
+    r = _Result()
+    pres = pose_lm.detect_for_video(mp_img, ts)
+    r.pose_world_landmarks = pres.pose_world_landmarks
+    r.pose_landmarks = pres.pose_landmarks
+
+    if hand_lm is not None and loop_index % HAND_EVERY == 0:
+        hres = hand_lm.detect_for_video(mp_img, ts)
+        _hand_cache.update(lw=None, li=None, rw=None, ri=None)
+        for hw, hi, handed in zip(hres.hand_world_landmarks,
+                                  hres.hand_landmarks, hres.handedness):
+            is_left = (handed[0].category_name == "Left") != SWAP_HANDEDNESS
+            if is_left:
+                _hand_cache["lw"], _hand_cache["li"] = hw, hi
+            else:
+                _hand_cache["rw"], _hand_cache["ri"] = hw, hi
+
+    r.left_hand_world_landmarks = _hand_cache["lw"]
+    r.left_hand_landmarks = _hand_cache["li"]
+    r.right_hand_world_landmarks = _hand_cache["rw"]
+    r.right_hand_landmarks = _hand_cache["ri"]
+    return r
+
+
+# --------------------------------------------------------------------------
 # Drawing wiring (indices). Face 0..10 is skipped on purpose -> less clutter.
 # --------------------------------------------------------------------------
 BODY_CONNECTIONS = [
@@ -183,7 +262,10 @@ try:
         rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
         mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
         frame_ts += 33
-        result = landmarker.detect_for_video(mp_image, frame_ts)
+        if BACKEND == "split":
+            result = detect_split(mp_image, frame_ts, loop_i)
+        else:
+            result = landmarker.detect_for_video(mp_image, frame_ts)
 
         now = time.perf_counter()                     # seconds, for the filter
         h, w = frame.shape[:2]
@@ -275,7 +357,7 @@ try:
         }
         # If Holistic missed a hand (wrist/arm out of frame), scan the whole
         # frame with the standalone hand model and fill the gap.
-        if (hand_lm is not None and loop_i % HAND_FALLBACK_EVERY == 0
+        if (BACKEND == "holistic" and hand_lm is not None and loop_i % HAND_FALLBACK_EVERY == 0
                 and (not hands["lhand"]["world"] or not hands["rhand"]["world"])):
             hres = hand_lm.detect_for_video(mp_image, frame_ts)
             for hw, hi, handed in zip(hres.hand_world_landmarks, hres.hand_landmarks, hres.handedness):
