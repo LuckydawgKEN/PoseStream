@@ -27,7 +27,7 @@ from mediapipe.tasks import python as mp_python
 from mediapipe.tasks.python import vision
 
 from one_euro import OneEuroFilter          # our jitter filter (same folder)
-from camera import open_camera              # asks which camera to use
+from camera import open_camera, FrameGrabber  # camera picker + threaded grab
 from subject_lock import SubjectLock        # keeps the skeleton on ONE person
 
 # ---- add src/ to import path so `from one_euro import ...` works anywhere ----
@@ -142,9 +142,21 @@ HAND_FALLBACK_EVERY = 3        # run the standalone hand model only every N fram
                                # (hold-last-pose covers the gaps). 1 = every frame.
 
 preferred = int(sys.argv[1]) if len(sys.argv) > 1 else None   # 1-based cam number; skips prompt
+
+# Optional 2nd arg overrides the capture resolution, e.g.  pose_sender.py 1 640x360
+# Lower = higher FPS (smoother) but weaker landmarks at distance. Measure the
+# trade-off with benchmark/benchmark.py rather than guessing.
+if len(sys.argv) > 2 and "x" in sys.argv[2].lower():
+    _w, _h = sys.argv[2].lower().split("x")
+    PROC_W, PROC_H = int(_w), int(_h)
+print(f"capture {PROC_W}x{PROC_H}  hand-fallback every {HAND_FALLBACK_EVERY} frames")
 cap, CAM = open_camera(preferred, width=PROC_W, height=PROC_H)  # asks which camera
+# Grab frames on their own thread so camera wait and inference overlap.
+# Profiling: sequential = ~64 ms/frame (15 fps); overlapped = ~31 ms (30 fps).
+_raw_cap = cap
 if not cap.isOpened():
     raise SystemExit(f"Could not open the selected camera (OpenCV index {CAM}). Run list_cameras.py.")
+cap = FrameGrabber(_raw_cap)      # from here on, cap.read() returns the FRESHEST frame
 print(f"Streaming holistic pose -> {UDP_IP}:{UDP_PORT}.  ESC to quit.")
 
 WIN = "PoseStream - press ESC to quit"

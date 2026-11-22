@@ -102,3 +102,65 @@ def open_camera(preferred=None, width=1280, height=720):
     except Exception:
         pass
     return cap, index
+
+
+# --------------------------------------------------------------------------
+# Threaded frame grabber.
+#
+# WHY: profiling showed cap.read() blocks ~29 ms waiting for the next camera
+# frame, and MediaPipe then spends ~31 ms inferring -- sequentially. While we
+# infer, the camera is producing frames we never collect, so we pay both costs
+# every loop (~64 ms -> ~15 fps).
+#
+# Running the grab in its own thread overlaps the two: the loop always takes
+# the FRESHEST frame and only pays inference time (~31 ms -> ~30 fps). It also
+# cuts latency, because we never process a stale queued frame.
+# --------------------------------------------------------------------------
+class FrameGrabber:
+    def __init__(self, cap):
+        import threading
+        self.cap = cap
+        self._lock = threading.Lock()
+        self._frame = None
+        self._running = True
+        self._seq = 0
+        self._t = threading.Thread(target=self._loop, daemon=True)
+        self._t.start()
+        # Block until the first frame lands, so callers that treat a failed
+        # read as "camera died" don't bail out during warm-up.
+        import time as _time
+        _deadline = _time.time() + 5.0
+        while _time.time() < _deadline:
+            with self._lock:
+                if self._frame is not None:
+                    return
+            _time.sleep(0.01)
+
+    def _loop(self):
+        while self._running:
+            ok, f = self.cap.read()
+            if not ok:
+                continue
+            with self._lock:
+                self._frame = f
+                self._seq += 1
+
+    def read(self):
+        """Newest frame, or (False, None) if none has arrived yet."""
+        with self._lock:
+            if self._frame is None:
+                return False, None
+            return True, self._frame.copy()
+
+    @property
+    def seq(self):
+        with self._lock:
+            return self._seq
+
+    def release(self):
+        self._running = False
+        try:
+            self._t.join(timeout=0.5)
+        except Exception:
+            pass
+        self.cap.release()
