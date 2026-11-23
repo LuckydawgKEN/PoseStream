@@ -61,6 +61,10 @@ public class VisionLauncher : MonoBehaviour
 
         string args = cameraNumber.ToString();
         if (!string.IsNullOrWhiteSpace(extraArgs)) args += " " + extraArgs.Trim();
+        // Hand the child our PID so it can exit if we are force-killed or crash.
+        // Without this an orphaned vision process keeps holding the webcam and
+        // the next launch fails with "camera busy".
+        args += " --parent " + System.Diagnostics.Process.GetCurrentProcess().Id;
 
         try
         {

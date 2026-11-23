@@ -236,6 +236,34 @@ HAND_FALLBACK_EVERY = 3        # run the standalone hand model only every N fram
 
 preferred = int(sys.argv[1]) if len(sys.argv) > 1 else None   # 1-based cam number; skips prompt
 
+# ---- parent watchdog -------------------------------------------------------
+# When launched by the Unity app we are given its PID. If that process dies
+# (crash, Task Manager, force-kill) its OnApplicationQuit never runs, so nothing
+# stops us -- and an orphaned vision process keeps the webcam locked, which then
+# makes the NEXT launch fail. So we watch the parent and exit with it.
+PARENT_PID = None
+for _i, _a in enumerate(sys.argv):
+    if _a == "--parent" and _i + 1 < len(sys.argv):
+        try: PARENT_PID = int(sys.argv[_i + 1])
+        except ValueError: pass
+
+
+def _parent_alive():
+    if PARENT_PID is None:
+        return True
+    try:
+        import ctypes
+        h = ctypes.windll.kernel32.OpenProcess(0x1000, False, PARENT_PID)  # QUERY_LIMITED_INFORMATION
+        if not h:
+            return False
+        code = ctypes.c_ulong()
+        ctypes.windll.kernel32.GetExitCodeProcess(h, ctypes.byref(code))
+        ctypes.windll.kernel32.CloseHandle(h)
+        return code.value == 259          # STILL_ACTIVE
+    except Exception:
+        return True                       # never kill ourselves on a check failure
+
+
 # Optional 2nd arg overrides the capture resolution, e.g.  pose_sender.py 1 640x360
 # Lower = higher FPS (smoother) but weaker landmarks at distance. Measure the
 # trade-off with benchmark/benchmark.py rather than guessing.
@@ -272,6 +300,9 @@ try:
         if not ok:
             break
         loop_i += 1
+        if PARENT_PID is not None and loop_i % 30 == 0 and not _parent_alive():
+            print("parent app exited - shutting down")
+            break
         frame = cv2.flip(frame, 1)
         rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
         mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
