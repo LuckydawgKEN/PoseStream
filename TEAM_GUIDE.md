@@ -2,7 +2,7 @@
 
 Everything you need to run, understand and work on PoseStream.
 
-**Version:** v0.14.5 "First Steps"
+**Version:** v0.17.0 "Standalone"
 **Repo:** github.com/LuckydawgKEN/PoseStream (private — ask Anuvrat for access)
 **Team:** Anuvrat Deswal, Devansh Srivastava, Tanishka Aggrawal, Jalaj Singhal
 **Mentor:** Dr. Bhupendra Singh
@@ -90,7 +90,22 @@ contains the avatar, the ground, the camera and the driver — nothing to wire u
 
 ---
 
-## 3. Running it (do this every time)
+## 3a. Running the APP (easiest)
+
+If you just want to use PoseStream rather than develop it, use the packaged app:
+
+1. Unzip `PoseStream_App_v0.17.0.zip` anywhere and double-click **`PoseStream.exe`**.
+2. If Windows says *"Windows protected your PC"* → **More info → Run anyway**.
+   That is SmartScreen complaining the app is not code-signed, not a virus warning.
+3. Stand back, click **Calibrate (T-pose)**, hold still, then move.
+
+No Python, no Unity, no install. The app starts the vision process itself and
+shuts it down when you close it. See `README_FIRST.txt` inside the zip.
+
+> Recording is **not** available in the app — it is an Editor-only feature
+> (see 6a).
+
+## 3b. Running from source (development)
 
 **Step 1 — start the sender.** From the `python` folder:
 
@@ -251,7 +266,61 @@ returns to standing height above the floor. He plants instead of floating.
 
 ---
 
+## 6a. Recording a take
+
+In the **Unity Editor** (not the app), `PoseRecorder` on the Avatar captures a
+performance into a real Unity `AnimationClip`.
+
+1. Press Play, calibrate as usual.
+2. Click **● Record take** (under the Calibrate button).
+3. Perform, then click **■ Stop & Save**.
+
+The clip is written to `Assets/Recordings/PoseStream_Take_<timestamp>.anim` and
+selected in the Project window. You can replay it with the webcam and the Python
+process shut down, drop it on a Timeline, or retarget it to another character.
+
+**Why Editor-only:** it uses `GameObjectRecorder`, a `UnityEditor` class, and a
+real `.anim` asset cannot be authored at runtime. Deliberate scope decision.
+
+## 6b. Building the app yourself
+
+Two halves. **Vision process** (from `python/`):
+
+```bash
+.\.venv\Scripts\python.exe -m PyInstaller --noconfirm --clean --onedir ^
+  --name posestream-vision --paths src ^
+  --add-data "models;models" ^
+  --add-data "<mediapipe>/modules;mediapipe/modules" ^
+  --collect-all mediapipe ^
+  --hidden-import camera --hidden-import one_euro --hidden-import subject_lock ^
+  src\pose_sender.py
+```
+
+Find `<mediapipe>` with:
+`python -c "import mediapipe,os;print(os.path.dirname(mediapipe.__file__))"`
+
+**Unity app:** File → Build Settings → Windows → Build.
+
+Then copy the PyInstaller output into a `vision` folder beside the app:
+
+```
+PoseStream.exe
+vision/posestream-vision.exe
+```
+
+`VisionLauncher` on the `VisionLauncher` object finds it there.
+
+**Gotcha:** `pose_sender.res()` resolves model paths through `sys._MEIPASS` when
+frozen. If you add new data files, load them through `res()` or they will be
+missing in the build.
+
 ## 7. Troubleshooting
+
+### The app won't start on another PC
+
+Most likely SmartScreen (**More info → Run anyway**). If it genuinely fails,
+open PowerShell in the app folder and run `.ision\posestream-vision.exe 1` —
+that prints the real error instead of dying silently.
 
 ### "NO POSE DATA" but the sender window shows my skeleton
 
@@ -261,6 +330,10 @@ meant for the next one.
 
 **Fix: restart Unity.** Then press Play **once** and stay in Play for your whole
 test session — the leak only accrues per Play/Stop.
+
+> This affects the **Editor only**. In the packaged app the vision process is
+> given the app's process id and exits with it, so it cannot orphan and hold
+> the webcam.
 
 To confirm it is the leak, in PowerShell:
 
@@ -324,7 +397,13 @@ Body and hand tracking, adaptive smoothing, UDP streaming, camera selection by
 name, occlusion handling, hand fallback, subject lock, confidence logging.
 
 In Unity: arms, legs, spine, head and fingers; root motion; ground lock; T-pose
-calibration; ground plane and framed camera.
+calibration; ground plane and framed camera; take recording to an `.anim` clip.
+
+Performance: ~**25 fps / 41 ms** end-to-end (was 12.3 / 94) after moving frame
+capture to its own thread and switching to a lighter split detection backend.
+
+Packaged as a **standalone Windows app** — one executable, no Python or Unity
+needed.
 
 ---
 
