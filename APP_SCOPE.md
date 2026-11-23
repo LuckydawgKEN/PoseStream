@@ -64,7 +64,7 @@ naming in the report precisely *because* Sentis makes it credible.
 | 4 | ~~PyInstaller bundle~~ — **DONE & PROVEN.** Builds and runs; model paths made frozen-aware via `res()` | done | ~~high~~ resolved |
 | 5 | ~~Camera selection without a console prompt~~ — **DONE.** `camera.py` only prompts on a real TTY, else takes the default | done | resolved |
 | 6 | ~~Launcher~~ — **DONE.** `VisionLauncher.cs` starts the vision child and kills it on every exit path | done | resolved |
-| 7 | Test on a **clean machine** with no Python and no dev tools | half day | **high** — still outstanding |
+| 7 | Clean-machine test | **mostly done** | see below |
 | 8 | Polish: product/company name (currently "DefaultCompany / pose stream"), window mode, icon | 1–2 h | low |
 | 9 | Zip for distribution | 15 min | low |
 
@@ -92,8 +92,19 @@ Builds/StandaloneWindows64/
   and a real `.anim` asset cannot be written at runtime, so the app will play
   back and drive the avatar but takes are captured in the Editor. Stated as a
   limitation in the report.
-- **Clean-machine testing is not optional.** PyInstaller apps routinely work on
-  the dev box and fail elsewhere on a missing runtime.
+- **Clean-machine testing** — largely answered by a dependency audit rather
+  than a second laptop. Running both executables with Python and Unity scrubbed
+  from PATH, and enumerating every DLL actually loaded:
+    * vision process: 145 DLLs, and the **only** one from outside the app folder
+      or `C:\Windows` was Windows Defender's `MpOav.dll`, which is injected into
+      every process on every machine.
+    * Unity app: **no** external dependencies at all.
+    * `VCRUNTIME140.dll`, `VCRUNTIME140_1.dll` and `msvcp140` are **bundled**,
+      so the usual "missing Visual C++ Redistributable" failure does not apply.
+    * Stability: app + vision ran 100 s with the vision process consuming ~1 s
+      CPU per second, i.e. genuinely processing frames throughout.
+  Residual risk is now low and confined to things a dependency audit cannot
+  see: GPU/driver differences, and SmartScreen blocking an unsigned exe.
 - **Size (measured):** Unity 125 MB + frozen vision 382 MB ≈ **507 MB**. Trimming
   `com.unity.ai.inference` and unused Python deps would reduce this.
 
