@@ -62,6 +62,19 @@ public class HumanoidPoseDriver : MonoBehaviour
     public float calibrateCountdown = 3f;
     float calibAt = 0f;
 
+    // ---- public surface so an external UI can show state and drive calibration ----
+    [Tooltip("Draw the built-in debug overlay. Turn OFF when AppUI is present, or you get two overlays.")]
+    public bool showBuiltInGUI = true;
+
+    /// <summary>Is pose data arriving right now?</summary>
+    public bool IsReceiving => (Environment.TickCount - lastRecvTicks) < 500;
+    /// <summary>Has a calibration been captured?</summary>
+    public bool IsCalibrated => calibrated;
+    /// <summary>Seconds left on the calibration countdown, or 0 if not counting.</summary>
+    public float CalibrateIn => calibAt > 0f ? Mathf.Max(0f, calibAt - Time.time) : 0f;
+    /// <summary>Start the calibration countdown (same as clicking the button).</summary>
+    public void RequestCalibration() { calibAt = Time.time + calibrateCountdown; }
+
     // ---- JSON shapes (match pose_sender payload) ----
     [Serializable] class LM  { public float x, y, z, v; }
     [Serializable] class Vec { public float x, y, z; }
@@ -361,6 +374,7 @@ public class HumanoidPoseDriver : MonoBehaviour
 
     void OnGUI()
     {
+        if (!showBuiltInGUI) return;        // AppUI is drawing instead
         var st = new GUIStyle(GUI.skin.label) { fontSize = 22 };
         bool flowing = (Environment.TickCount - lastRecvTicks) < 500;
         if (!flowing)
@@ -380,7 +394,7 @@ public class HumanoidPoseDriver : MonoBehaviour
             msg = "Calibrated. Click Calibrate to redo.";
         GUI.Label(new Rect(12, 10, 1100, 40), msg, st);
         if (GUI.Button(new Rect(12, 55, 240, 46), "Calibrate (T-pose)"))
-            calibAt = Time.time + calibrateCountdown;
+            RequestCalibration();
     }
 
     void OnDisable()         { Stop(); }
