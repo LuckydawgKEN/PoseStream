@@ -16,6 +16,8 @@ actually takes, with the unknowns measured rather than guessed.
 | Target platform | StandaloneWindows64, already set |
 | **Can MediaPipe be frozen with PyInstaller?** | **Yes — proven.** A frozen exe loads MediaPipe 1.0.1, resolves bundled `.task` models via `sys._MEIPASS`, opens the camera and streams UDP |
 | Frozen vision bundle size | **382 MB** (onedir) |
+| **Does the assembled app actually work?** | **Yes — proven.** One double-click starts the Unity app, which launches the vision child, binds UDP 5005, and on exit kills the child cleanly (no orphan, port released) |
+| Total app size | **508 MB** |
 
 So the avatar half is app-ready today. The work is everything around it.
 
@@ -60,11 +62,22 @@ naming in the report precisely *because* Sentis makes it credible.
 | 2 | Remove `com.unity.ai.inference` (unused; costs 14 MB DirectML + most of the 9-min build) | 30 min | low |
 | 3 | ~~Runtime recorder~~ — **DROPPED.** Decision: recording stays an Editor-only authoring feature, stated as a limitation in the report | — | — |
 | 4 | ~~PyInstaller bundle~~ — **DONE & PROVEN.** Builds and runs; model paths made frozen-aware via `res()` | done | ~~high~~ resolved |
-| 5 | Camera selection without a console prompt (today it asks on stdin) | 2–3 h | medium |
-| 6 | Launcher that starts both, and shuts the vision process down on exit | 2–3 h | low |
-| 7 | Test on a **clean machine** with no Python and no dev tools | half day | **high** |
+| 5 | ~~Camera selection without a console prompt~~ — **DONE.** `camera.py` only prompts on a real TTY, else takes the default | done | resolved |
+| 6 | ~~Launcher~~ — **DONE.** `VisionLauncher.cs` starts the vision child and kills it on every exit path | done | resolved |
+| 7 | Test on a **clean machine** with no Python and no dev tools | half day | **high** — still outstanding |
+| 8 | Polish: product/company name (currently "DefaultCompany / pose stream"), window mode, icon | 1–2 h | low |
+| 9 | Zip for distribution | 15 min | low |
 
-**Realistic total: ~2 focused days** (runtime recorder dropped; PyInstaller now proven).
+**Status: a working app exists.** Remaining work is polish only (below).
+
+Proven layout:
+
+```
+Builds/StandaloneWindows64/
+  pose stream.exe          <- double-click this
+  vision/
+    posestream-vision.exe  <- auto-launched by the app
+```
 
 ### Where it will actually hurt
 
