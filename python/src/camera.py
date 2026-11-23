@@ -12,6 +12,7 @@ Pass the cam number on the command line to skip the prompt:
     python src\\pose_sender.py 1     # laptop
     python src\\pose_sender.py 2     # Iriun
 """
+import sys
 import cv2
 
 try:
@@ -59,9 +60,23 @@ def choose(preferred=None):
         print("Cameras:")
         for n, (_idx, name) in enumerate(devices, start=1):
             print(f"  {n}) {name}" + ("   <- default" if n == dn else ""))
+
+        # A packaged app has no console to type into. Only prompt when there is
+        # a real interactive stdin; otherwise take the default silently instead
+        # of blocking forever on input() that nobody can answer.
+        interactive = False
+        try:
+            interactive = bool(sys.stdin) and sys.stdin.isatty()
+        except Exception:
+            interactive = False
+        if not interactive:
+            idx, name = devices[dn - 1]
+            print(f"Non-interactive: using default cam {dn}: {name}")
+            return idx, cv2.CAP_DSHOW
+
         try:
             ans = input(f"Which camera? (Enter = {dn}): ").strip()
-        except EOFError:
+        except (EOFError, OSError):
             ans = ""
         n = dn
         if ans:

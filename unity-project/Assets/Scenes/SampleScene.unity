@@ -384,6 +384,7 @@ GameObject:
   - component: {fileID: 128946764}
   - component: {fileID: 128946763}
   - component: {fileID: 128946762}
+  - component: {fileID: 128946765}
   m_Layer: 0
   m_Name: Avatar
   m_TagString: Untagged
@@ -462,6 +463,21 @@ Transform:
   - {fileID: 872362363}
   m_Father: {fileID: 0}
   m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
+--- !u!114 &128946765
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 128946761}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: f6d211b285fc0004fa24f8c9be9fccb4, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::PoseRecorder
+  target: {fileID: 0}
+  saveFolder: Recordings
+  showButton: 1
 --- !u!21 &171002699
 Material:
   serializedVersion: 8
@@ -988,6 +1004,7 @@ MeshRenderer:
   m_RendererPriority: 0
   m_Materials:
   - {fileID: 171002699}
+  - {fileID: 2100000, guid: 761d8e1f988ed2345a28312145c79c6e, type: 2}
   m_StaticBatchInfo:
     firstSubMesh: 0
     subMeshCount: 0
