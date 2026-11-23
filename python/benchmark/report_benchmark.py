@@ -1,17 +1,17 @@
 """
-report_benchmark.py -- turns data/benchmark.csv into things you can put in the
-report and on a slide.
+report_benchmark.py -- turns benchmark/results/benchmark.csv into things you can
+put in the report and on a slide.
 
-    .venv\\Scripts\\python.exe src\\report_benchmark.py
+    .venv\\Scripts\\python.exe benchmark\\report_benchmark.py
 
 Outputs:
-    data/benchmark_table.md   markdown table -> paste into the report
-    data/benchmark_chart.png  two-panel chart -> put on the results slide
+    benchmark/results/benchmark_table.md   markdown table -> paste into the report
+    benchmark/results/benchmark_chart.png  two-panel chart -> results slide
 
 Run benchmark.py a few times first, with a different label each time, e.g.
-    python src\\benchmark.py 30 near_bright
-    python src\\benchmark.py 30 far_bright
-    python src\\benchmark.py 30 far_dim
+    python benchmark\\benchmark.py 30 near_bright
+    python benchmark\\benchmark.py 30 far_bright
+    python benchmark\\benchmark.py 30 far_dim
 """
 import csv
 import os
@@ -27,7 +27,7 @@ OUT_MD = os.path.join(HERE, "results", "benchmark_table.md")
 OUT_PNG = os.path.join(HERE, "results", "benchmark_chart.png")
 
 if not os.path.exists(CSV):
-    sys.exit("No data/benchmark.csv yet. Run benchmark.py first.")
+    sys.exit("No benchmark/results/benchmark.csv yet. Run benchmark.py first.")
 
 rows = list(csv.DictReader(open(CSV, encoding="utf-8")))
 if not rows:

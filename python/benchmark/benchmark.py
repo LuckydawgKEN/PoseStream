@@ -5,13 +5,13 @@ Run this INSTEAD of Unity (close Unity first, or it will fight for port 5005).
 It pretends to be the Unity end: it listens to exactly the same UDP stream and
 measures what arrives.
 
-    .venv\\Scripts\\python.exe src\\benchmark.py              # 30 s run
-    .venv\\Scripts\\python.exe src\\benchmark.py 60 far       # 60 s, labelled "far"
+    .venv\\Scripts\\python.exe benchmark\\benchmark.py            # 30 s run
+    .venv\\Scripts\\python.exe benchmark\\benchmark.py 60 far     # 60 s, labelled "far"
 
 The label is just a tag written into the CSV so you can compare conditions, e.g.
-    ... benchmark.py 30 near_bright
-    ... benchmark.py 30 far_bright
-    ... benchmark.py 30 far_dim
+    ... benchmark\\benchmark.py 30 near_bright
+    ... benchmark\\benchmark.py 30 far_bright
+    ... benchmark\\benchmark.py 30 far_dim
 
 WHAT IT MEASURES
   fps        packets actually arriving per second  -> substantiates "real-time"
@@ -22,7 +22,7 @@ WHAT IT MEASURES
   confidence per-joint visibility 0..1             -> shows WHY tracking quality
              varies with framing, which is this project's real bottleneck
 
-Writes data/benchmark.csv (appends, so every run is kept for the report).
+Writes benchmark/results/benchmark.csv (appends, so every run is kept for the report).
 """
 import json
 import os
