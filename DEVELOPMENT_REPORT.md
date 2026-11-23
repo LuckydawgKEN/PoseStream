@@ -60,6 +60,7 @@ per-character rescaling.
 | v0.14.5 | Stabilisation, clamps and cleanup | Both |
 | v0.15.0 | Performance: threaded capture + split detection backend | Python |
 | v0.16.0 | Take recording to a Unity AnimationClip | Unity |
+| v0.17.0 | Standalone Windows application | Both |
 
 ### v0.1.0 — Perception pipeline
 
@@ -230,6 +231,66 @@ the avatar, while takes are captured in the Editor as an authoring step.
 
 ---
 
+### v0.17.0 — Standalone application
+
+The system was two cooperating programs: a Python process doing the vision and
+a Unity process driving the avatar, communicating over UDP. Turning that into
+something a user can simply run meant hiding that seam.
+
+**Approach.** Two options were considered. The second was rejected:
+
+| Option | Assessment |
+|---|---|
+| Ship both processes behind a launcher | **Chosen.** Reuses the pipeline already built, tuned and measured |
+| Re-implement perception inside Unity using Sentis and an ONNX model | Rejected: a clean single executable, but it rewrites the whole perception stack and risks the accuracy already measured. Recorded as future work |
+
+**Packaging the vision process.** The Python side is frozen into a standalone
+executable with PyInstaller. The pitfall is that MediaPipe loads model files at
+runtime, and a frozen application unpacks its data to a temporary directory, so
+ordinary relative paths break. A `res()` helper resolves data through
+`sys._MEIPASS` when frozen and relative paths when run from source, so a single
+codebase works both ways. The working recipe was `--collect-all mediapipe`
+together with explicit `--add-data` entries for both the project's own `models/`
+folder and MediaPipe's internal `modules/` folder.
+
+**Process lifecycle.** A `VisionLauncher` component starts the vision executable
+when the application launches and stops it on exit, so the user runs one
+program. An important failure was found during testing: force-terminating the
+application (a crash, or Task Manager) bypasses Unity's shutdown callbacks, which
+left the vision process running and **holding the webcam** -- after which the
+next launch failed because the camera was already in use. This was the same
+class of fault that had cost significant debugging time earlier in the project.
+The fix is a watchdog: the launcher passes its own process id to the child, and
+the child exits when that process disappears. Verified by force-terminating the
+application and confirming the child exits with it.
+
+**Console assumptions.** The camera selector previously prompted on standard
+input. A packaged application has no console, so that prompt would have blocked
+forever with no way to answer it. It now prompts only when standard input is an
+interactive terminal, and otherwise selects the default camera silently.
+
+**Build hygiene.** Two unused packages (`com.unity.ai.inference` and
+`com.unity.ai.assistant`) were removed. They contributed a 14 MB native library
+and the majority of the build time; the Unity build fell from 125 MB to 101 MB
+and incremental builds from 550 s to 16 s.
+
+**Verification without a second machine.** The usual risk with a frozen Python
+application is that it depends on something only the development machine has.
+With no second laptop available, this was tested by dependency audit instead:
+both executables were run with Python and Unity removed from the environment
+`PATH`, and every dynamic library actually loaded was enumerated.
+
+| Check | Result |
+|---|---|
+| Vision process | 145 libraries loaded; the only one outside the application folder or the Windows system directory was Windows Defender's scanning hook, which is injected into every process |
+| Unity application | No external dependencies |
+| Visual C++ runtime | Bundled, so the common "missing redistributable" failure does not apply |
+| Stability | Application and vision process ran for 100 s continuously, the vision process consuming approximately one second of CPU per second elapsed, confirming sustained frame processing |
+
+Final package: **483 MB installed, 200 MB compressed.**
+
+---
+
 ## 4. Rejected development branch
 
 Three later driver revisions were built and then **deliberately abandoned** in
@@ -261,7 +322,11 @@ invalid. The reliable method is a forced synchronous import followed by
 Body and hand tracking; adaptive smoothing; UDP streaming; camera selection;
 occlusion handling; hand fallback; subject lock; confidence logging. In Unity:
 rotation retargeting of arms, legs, spine, head and fingers; root motion; ground
-lock; T-pose calibration.
+lock; T-pose calibration; take recording to an animation clip.
+
+The system is also packaged as a **standalone Windows application**: a single
+executable that starts the vision process itself, requires no Python or Unity
+installation, and shuts the vision process down on exit.
 
 ### Not implemented
 
@@ -301,6 +366,14 @@ is therefore unavailable in a standalone build. This is a deliberate scope
 decision rather than an oversight -- the application drives and plays back the
 avatar, and recording is treated as an Editor authoring step.
 
+**Unsigned application.** The executable is not code-signed, so Windows
+SmartScreen warns on first run on an unfamiliar machine. This is a trust prompt
+rather than a fault, but it is the most likely first-run obstacle for a new user.
+
+**Untested on separate hardware.** Dependency auditing shows no external
+dependencies, but the application has not yet been run on a physically different
+computer. Remaining risk is confined to graphics driver differences.
+
 **Hand detection at distance.** Full-body framing puts the hands far from the
 camera, where they are small in frame; hands were detected on roughly 2% of
 frames at performing distance. Hands and legs therefore trade off against each
@@ -316,3 +389,7 @@ other with a single fixed camera.
 3. Full-body capture quality via improved framing or a second viewpoint.
 4. Depth camera or multi-view capture to resolve twist and occlusion.
 5. Learned temporal smoothing in place of the hand-tuned filter.
+6. Port perception into Unity using Sentis and an ONNX pose model, removing the
+   Python process entirely and reducing the application to a single executable.
+7. Runtime take recording, so performances can be captured from the standalone
+   application rather than only in the Unity Editor.
