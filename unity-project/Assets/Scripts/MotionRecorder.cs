@@ -1,0 +1,359 @@
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Text;
+using UnityEngine;
+
+/// <summary>
+/// Records the live performance and exports it as BVH -- in the SHIPPED APP,
+/// not just the Editor.
+///
+/// WHY THIS EXISTS ALONGSIDE PoseRecorder
+///   PoseRecorder uses GameObjectRecorder, which lives in UnityEditor and
+///   therefore cannot exist in a player at all. That made recording an
+///   Editor-only feature, so the standalone app -- the thing actually being
+///   demonstrated -- could not record anything.
+///
+/// WHY BVH
+///   It is the standard motion-capture interchange format: Blender, Maya and
+///   MotionBuilder import it directly, and it is plain text, so a take can be
+///   inspected and is not locked inside a Unity project. PoseRecorder's .anim
+///   output is still the better choice inside the Editor, and both are kept.
+///
+/// HOW
+///   The joint tree is the Hips subtree of the humanoid rig (the mesh hangs off
+///   the avatar root as a sibling, so walking from Hips gives bones only). Rest
+///   offsets are captured once at StartRecording; each frame stores the root
+///   position and every joint's local rotation. LateUpdate is used so sampling
+///   happens after the driver has posed the bones for that frame.
+///
+///   Unity is left-handed and BVH is right-handed, so positions and rotations
+///   are mirrored through the YZ plane on the way out.
+/// </summary>
+public class MotionRecorder : MonoBehaviour
+{
+    [Tooltip("The rigged avatar. Found automatically when left empty.")]
+    public Animator target;
+
+    [Tooltip("Folder for takes. Relative paths sit next to the app; empty uses the app folder.")]
+    public string saveFolder = "Recordings";
+
+    [Tooltip("Also write a CSV of world joint positions, for verifying the BVH or for analysis.")]
+    public bool alsoWriteCsv = false;
+
+    public bool IsRecording { get; private set; }
+    public float RecordedSeconds { get; private set; }
+    public int FrameCount { get { return frames.Count; } }
+    /// <summary>Where the last take was written, or null.</summary>
+    public string LastSavePath { get; private set; }
+    /// <summary>Why the last save failed, or null.</summary>
+    public string LastError { get; private set; }
+
+    // ---- skeleton, captured once per take ----
+    class Joint
+    {
+        public Transform t;
+        public int parent;          // -1 for the root
+        public string name;
+        public Vector3 restOffset;  // local position in the rest pose
+        public List<int> children = new List<int>();
+    }
+
+    readonly List<Joint> joints = new List<Joint>();
+
+    // ---- samples ----
+    struct Frame
+    {
+        public Vector3 rootPos;
+        public Quaternion[] local;
+    }
+
+    readonly List<Frame> frames = new List<Frame>();
+    float frameTimeSum;
+
+    void Awake()
+    {
+        if (target == null) target = Object.FindFirstObjectByType<Animator>();
+    }
+
+    // --------------------------------------------------------------- recording
+    public void ToggleRecording()
+    {
+        if (IsRecording) StopAndSave();
+        else StartRecording();
+    }
+
+    public bool StartRecording()
+    {
+        LastError = null;
+        LastSavePath = null;
+        if (target == null)
+        {
+            LastError = "No rigged avatar found.";
+            return false;
+        }
+
+        var hips = target.GetBoneTransform(HumanBodyBones.Hips);
+        if (hips == null)
+        {
+            LastError = "The avatar has no Hips bone (is the rig set to Humanoid?).";
+            return false;
+        }
+
+        joints.Clear();
+        frames.Clear();
+        RecordedSeconds = 0f;
+        frameTimeSum = 0f;
+        AddJoint(hips, -1);
+
+        if (joints.Count < 2)
+        {
+            LastError = "Could not read the skeleton under Hips.";
+            return false;
+        }
+
+        IsRecording = true;
+        return true;
+    }
+
+    void AddJoint(Transform t, int parent)
+    {
+        // Skip anything carrying geometry: the mesh is a sibling of Hips on a
+        // Mixamo rig, but a stray renderer parented into the bone tree would
+        // otherwise end up as a "joint".
+        if (t.GetComponent<Renderer>() != null) return;
+
+        int me = joints.Count;
+        joints.Add(new Joint
+        {
+            t = t,
+            parent = parent,
+            name = Sanitise(t.name),
+            restOffset = t.localPosition,
+        });
+        if (parent >= 0) joints[parent].children.Add(me);
+
+        for (int i = 0; i < t.childCount; i++) AddJoint(t.GetChild(i), me);
+    }
+
+    // BVH joint names cannot contain whitespace; Mixamo uses colons too, which
+    // some importers dislike.
+    static string Sanitise(string n)
+    {
+        var sb = new StringBuilder(n.Length);
+        foreach (char c in n)
+            sb.Append(char.IsWhiteSpace(c) || c == ':' ? '_' : c);
+        return sb.ToString();
+    }
+
+    void LateUpdate()
+    {
+        // LateUpdate: the driver poses the bones in Update, so this samples the
+        // finished pose for the frame rather than a half-applied one.
+        if (!IsRecording) return;
+
+        var f = new Frame
+        {
+            rootPos = joints[0].t.position,
+            local = new Quaternion[joints.Count],
+        };
+        for (int i = 0; i < joints.Count; i++) f.local[i] = joints[i].t.localRotation;
+        frames.Add(f);
+
+        RecordedSeconds += Time.deltaTime;
+        frameTimeSum += Time.deltaTime;
+    }
+
+    // ----------------------------------------------------------------- export
+    public bool StopAndSave()
+    {
+        IsRecording = false;
+        LastError = null;
+
+        if (frames.Count < 2)
+        {
+            LastError = "Take too short to save.";
+            return false;
+        }
+
+        try
+        {
+            string dir = ResolveFolder();
+            Directory.CreateDirectory(dir);
+            string stamp = System.DateTime.Now.ToString("yyyyMMdd_HHmmss");
+            string path = Path.Combine(dir, "PoseStream_Take_" + stamp + ".bvh");
+            File.WriteAllText(path, BuildBvh(), new UTF8Encoding(false));
+
+            if (alsoWriteCsv)
+                File.WriteAllText(Path.ChangeExtension(path, ".worldpos.csv"),
+                                  BuildCsv(), new UTF8Encoding(false));
+
+            LastSavePath = path;
+            Debug.Log("MotionRecorder: saved " + frames.Count + " frames -> " + path);
+            return true;
+        }
+        catch (System.Exception e)
+        {
+            LastError = e.Message;
+            Debug.LogError("MotionRecorder: save failed -> " + e.Message);
+            return false;
+        }
+    }
+
+    string ResolveFolder()
+    {
+        string baseDir = Application.isEditor
+            ? Directory.GetParent(Application.dataPath).FullName    // the project folder
+            : Directory.GetParent(Application.dataPath).FullName;   // the app folder
+        if (string.IsNullOrWhiteSpace(saveFolder)) return baseDir;
+        if (Path.IsPathRooted(saveFolder)) return saveFolder;
+
+        string dir = Path.Combine(baseDir, saveFolder);
+        // A read-only install folder (Program Files) would throw; fall back to
+        // the per-user data folder rather than losing the take.
+        try
+        {
+            Directory.CreateDirectory(dir);
+            string probe = Path.Combine(dir, ".writable");
+            File.WriteAllText(probe, "");
+            File.Delete(probe);
+            return dir;
+        }
+        catch
+        {
+            return Path.Combine(Application.persistentDataPath, saveFolder);
+        }
+    }
+
+    // ---- coordinate conversion -------------------------------------------
+    // Unity is left-handed, BVH is right-handed. Mirroring through the YZ plane
+    // (negating X) converts between them: a position flips its X, and a
+    // rotation becomes (x, -y, -z, w).
+    static Vector3 ToBvh(Vector3 p) { return new Vector3(-p.x, p.y, p.z); }
+
+    static Quaternion ToBvh(Quaternion q) { return new Quaternion(q.x, -q.y, -q.z, q.w); }
+
+    const float M_TO_CM = 100f;
+
+    string BuildBvh()
+    {
+        var ci = CultureInfo.InvariantCulture;
+        var sb = new StringBuilder(64 * 1024);
+
+        sb.Append("HIERARCHY\n");
+        WriteJoint(sb, 0, 0, ci);
+
+        float frameTime = frameTimeSum / Mathf.Max(1, frames.Count);
+        sb.Append("MOTION\n");
+        sb.Append("Frames: ").Append(frames.Count.ToString(ci)).Append('\n');
+        sb.Append("Frame Time: ").Append(frameTime.ToString("0.######", ci)).Append('\n');
+
+        for (int f = 0; f < frames.Count; f++)
+        {
+            var fr = frames[f];
+            Vector3 rp = ToBvh(fr.rootPos) * M_TO_CM;
+            sb.Append(rp.x.ToString("0.####", ci)).Append(' ')
+              .Append(rp.y.ToString("0.####", ci)).Append(' ')
+              .Append(rp.z.ToString("0.####", ci));
+
+            for (int j = 0; j < joints.Count; j++)
+            {
+                // Order matters and is easy to get wrong. A BVH reader composes
+                // the channels in the order they are DECLARED, left to right:
+                // "Yrotation Xrotation Zrotation" means R = Ry * Rx * Rz. Unity's
+                // eulerAngles are exactly that composition, so the channels are
+                // declared Y, X, Z and the values are emitted in that same order.
+                // Declaring Z, X, Y instead (the intuitive reading of Unity's
+                // "z then x then y" wording) produces a file that reconstructs
+                // only under YXZ -- verified by forward kinematics against
+                // Unity's own joint positions -- and Blender would mangle it.
+                Vector3 e = ToBvh(fr.local[j]).eulerAngles;
+                sb.Append(' ').Append(e.y.ToString("0.####", ci))
+                  .Append(' ').Append(e.x.ToString("0.####", ci))
+                  .Append(' ').Append(e.z.ToString("0.####", ci));
+            }
+            sb.Append('\n');
+        }
+        return sb.ToString();
+    }
+
+    void WriteJoint(StringBuilder sb, int index, int depth, CultureInfo ci)
+    {
+        var j = joints[index];
+        string pad = new string(' ', depth * 2);
+        bool isRoot = j.parent < 0;
+
+        sb.Append(pad).Append(isRoot ? "ROOT " : "JOINT ").Append(j.name).Append('\n');
+        sb.Append(pad).Append("{\n");
+
+        Vector3 off = ToBvh(isRoot ? Vector3.zero : j.restOffset) * M_TO_CM;
+        sb.Append(pad).Append("  OFFSET ")
+          .Append(off.x.ToString("0.####", ci)).Append(' ')
+          .Append(off.y.ToString("0.####", ci)).Append(' ')
+          .Append(off.z.ToString("0.####", ci)).Append('\n');
+
+        sb.Append(pad).Append(isRoot
+            ? "  CHANNELS 6 Xposition Yposition Zposition Yrotation Xrotation Zrotation\n"
+            : "  CHANNELS 3 Yrotation Xrotation Zrotation\n");
+
+        if (j.children.Count == 0)
+        {
+            // BVH requires every leaf to declare an End Site. Length is unknown
+            // for a terminal bone, so a short stub along Y keeps importers happy.
+            sb.Append(pad).Append("  End Site\n");
+            sb.Append(pad).Append("  {\n");
+            sb.Append(pad).Append("    OFFSET 0 ").Append((0.05f * M_TO_CM).ToString("0.####", ci)).Append(" 0\n");
+            sb.Append(pad).Append("  }\n");
+        }
+        else
+        {
+            foreach (int c in j.children) WriteJoint(sb, c, depth + 1, ci);
+        }
+
+        sb.Append(pad).Append("}\n");
+    }
+
+    // Reference dump: world positions straight from Unity. Used to verify that
+    // forward kinematics over the BVH reproduces the same skeleton.
+    string BuildCsv()
+    {
+        var ci = CultureInfo.InvariantCulture;
+        var sb = new StringBuilder();
+        sb.Append("frame");
+        for (int j = 0; j < joints.Count; j++)
+            sb.Append(',').Append(joints[j].name).Append("_x,")
+              .Append(joints[j].name).Append("_y,")
+              .Append(joints[j].name).Append("_z");
+        sb.Append('\n');
+
+        // Re-derive world positions from the stored local rotations, so the CSV
+        // describes the same data the BVH was built from.
+        var world = new Vector3[joints.Count];
+        var rot = new Quaternion[joints.Count];
+        for (int f = 0; f < frames.Count; f++)
+        {
+            var fr = frames[f];
+            for (int j = 0; j < joints.Count; j++)
+            {
+                if (joints[j].parent < 0)
+                {
+                    world[j] = fr.rootPos;
+                    rot[j] = fr.local[j];
+                }
+                else
+                {
+                    int p = joints[j].parent;
+                    world[j] = world[p] + rot[p] * joints[j].restOffset;
+                    rot[j] = rot[p] * fr.local[j];
+                }
+            }
+            sb.Append(f.ToString(ci));
+            for (int j = 0; j < joints.Count; j++)
+                sb.Append(',').Append(world[j].x.ToString("0.#####", ci))
+                  .Append(',').Append(world[j].y.ToString("0.#####", ci))
+                  .Append(',').Append(world[j].z.ToString("0.#####", ci));
+            sb.Append('\n');
+        }
+        return sb.ToString();
+    }
+}

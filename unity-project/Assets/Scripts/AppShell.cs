@@ -32,7 +32,8 @@ public class AppShell : MonoBehaviour
     public HumanoidPoseDriver driver;
     public VisionLauncher vision;
     public CameraFeed feed;
-    public PoseRecorder recorder;
+    public PoseRecorder recorder;      // Editor-only .anim export
+    public MotionRecorder motion;      // runtime BVH export - works in the build
     public Camera sceneCamera;
 
     [Header("Behaviour")]
@@ -64,7 +65,7 @@ public class AppShell : MonoBehaviour
     GameObject menuScreen, startingScreen, liveScreen, problemScreen;
     RawImage camView;
     AspectRatioFitter camFit;
-    Text camPickStatus, startingBody, liveStatus, liveStats, problemHead, problemBody, recordLabel;
+    Text camPickStatus, startingBody, liveStatus, liveStats, problemHead, problemBody, recordLabel, savedText;
     Image statusDot;
     Button calibrateBtn, recordBtn;
     Text calibrateLabel;
@@ -79,6 +80,7 @@ public class AppShell : MonoBehaviour
         if (vision == null)   vision   = Object.FindFirstObjectByType<VisionLauncher>();
         if (feed == null)     feed     = Object.FindFirstObjectByType<CameraFeed>();
         if (recorder == null) recorder = Object.FindFirstObjectByType<PoseRecorder>();
+        if (motion == null) motion = Object.FindFirstObjectByType<MotionRecorder>();
         if (sceneCamera == null) sceneCamera = Camera.main;
 
         // We own the presentation now: silence the older debug overlays so they
@@ -274,7 +276,7 @@ public class AppShell : MonoBehaviour
 
         // ---- right: the HUD over the avatar ----
         var hud = Panel("Hud", liveScreen.transform, new Color(Card.r, Card.g, Card.b, 0.92f));
-        Place(hud.gameObject, new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(-28, -28), new Vector2(420, 300));
+        Place(hud.gameObject, new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(-28, -28), new Vector2(420, 392));
 
         statusDot = Panel("Dot", hud.transform, Bad);
         Place(statusDot.gameObject, new Vector2(0, 1f), new Vector2(0, 1f), new Vector2(26, -30), new Vector2(14, 14));
@@ -295,6 +297,9 @@ public class AppShell : MonoBehaviour
         Text ignore;
         var stop = Btn("Stop", hud.transform, "Stop and close camera", Subtle, SubtleHi, Muted, 18, OnStop, out ignore);
         Place(stop.gameObject, new Vector2(.5f, 1f), new Vector2(.5f, 1f), new Vector2(0, -260), new Vector2(368, 46));
+
+        savedText = Label("Saved", hud.transform, "", 15, Good);
+        Place(savedText.gameObject, new Vector2(0, 1f), new Vector2(0, 1f), new Vector2(26, -314), new Vector2(370, 70));
     }
 
     void BuildProblem(Transform root)
@@ -407,9 +412,28 @@ public class AppShell : MonoBehaviour
 
     void OnRecord()
     {
-        if (recorder == null) return;
-        recorder.ToggleRecording();
+        // MotionRecorder, not PoseRecorder: this has to work in the shipped app,
+        // and PoseRecorder's GameObjectRecorder only exists in the Editor.
+        if (motion == null) { savedNote = "No recorder in the scene."; savedNoteAt = Time.unscaledTime; return; }
+
+        if (motion.IsRecording)
+        {
+            bool ok = motion.StopAndSave();
+            savedNote = ok
+                ? "Saved  " + System.IO.Path.GetFileName(motion.LastSavePath)
+                  + "\nin " + System.IO.Path.GetDirectoryName(motion.LastSavePath)
+                : "Not saved: " + (motion.LastError ?? "unknown error");
+        }
+        else
+        {
+            bool ok = motion.StartRecording();
+            savedNote = ok ? "" : "Cannot record: " + (motion.LastError ?? "unknown error");
+        }
+        savedNoteAt = Time.unscaledTime;
     }
+
+    string savedNote = "";
+    float savedNoteAt = -999f;
 
     void OnQuit()
     {
@@ -598,11 +622,31 @@ public class AppShell : MonoBehaviour
             if (calibrateLabel != null) calibrateLabel.text = cal ? "Re-calibrate" : "Calibrate";
         }
 
-        if (recordLabel != null && recorder != null)
-            recordLabel.text = recorder.IsRecording
-                ? "Stop recording  (" + recorder.RecordedSeconds.ToString("0.0") + "s)"
+        // Record is available in the BUILD too now, not just the Editor.
+        bool rec = motion != null && motion.IsRecording;
+        if (recordLabel != null)
+            recordLabel.text = rec
+                ? "Stop and save  (" + motion.RecordedSeconds.ToString("0.0") + "s)"
                 : "Record take";
-        if (recordBtn != null) recordBtn.gameObject.SetActive(Application.isEditor);
+        if (recordBtn != null)
+        {
+            var img = recordBtn.GetComponent<Image>();
+            var hov = recordBtn.GetComponent<HoverTint>();
+            var face = rec ? Bad : Subtle;
+            var faceHi = rec ? new Color(1f, 0.55f, 0.55f, 1f) : SubtleHi;
+            if (hov != null) hov.Init(img, face, faceHi);
+            if (img != null) img.color = face;
+            recordBtn.interactable = motion != null;
+        }
+
+        if (savedText != null)
+        {
+            // Keep the path up long enough to actually read, then clear it.
+            if (rec) savedText.text = "Recording " + motion.FrameCount + " frames...";
+            else if (Time.unscaledTime - savedNoteAt < 12f) savedText.text = savedNote;
+            else savedText.text = "";
+            savedText.color = savedNote.StartsWith("Saved") || rec ? Good : Warn;
+        }
     }
 
     void OnDisable()

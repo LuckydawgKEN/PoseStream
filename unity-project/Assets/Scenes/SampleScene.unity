@@ -385,6 +385,7 @@ GameObject:
   - component: {fileID: 128946763}
   - component: {fileID: 128946762}
   - component: {fileID: 128946765}
+  - component: {fileID: 128946766}
   m_Layer: 0
   m_Name: Avatar
   m_TagString: Untagged
@@ -478,6 +479,21 @@ MonoBehaviour:
   target: {fileID: 0}
   saveFolder: Recordings
   showButton: 0
+--- !u!114 &128946766
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 128946761}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 57879d125943b5a43b77d543cc6b6e84, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::MotionRecorder
+  target: {fileID: 128946763}
+  saveFolder: Recordings
+  alsoWriteCsv: 0
 --- !u!21 &171002699
 Material:
   serializedVersion: 8
@@ -2713,6 +2729,7 @@ MonoBehaviour:
   vision: {fileID: 0}
   feed: {fileID: 0}
   recorder: {fileID: 0}
+  motion: {fileID: 0}
   sceneCamera: {fileID: 0}
   startTimeout: 20
   cameraSplit: 0.5
