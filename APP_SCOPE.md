@@ -60,7 +60,7 @@ naming in the report precisely *because* Sentis makes it credible.
 |---|---|---|---|
 | 1 | Unity build settings polish: window mode, resolution, product name, icon | 1–2 h | low |
 | 2 | Remove `com.unity.ai.inference` (unused; costs 14 MB DirectML + most of the 9-min build) | 30 min | low |
-| 3 | ~~Runtime recorder~~ — **DROPPED.** Decision: recording stays an Editor-only authoring feature, stated as a limitation in the report | — | — |
+| 3 | ~~Runtime recorder~~ — **DONE in v0.18.0.** Initially dropped; revisited because recordable + exportable motion was an explicit requirement. `MotionRecorder` records at runtime and exports BVH | done | resolved |
 | 4 | ~~PyInstaller bundle~~ — **DONE & PROVEN.** Builds and runs; model paths made frozen-aware via `res()` | done | ~~high~~ resolved |
 | 5 | ~~Camera selection without a console prompt~~ — **DONE.** `camera.py` only prompts on a real TTY, else takes the default | done | resolved |
 | 6 | ~~Launcher~~ — **DONE.** `VisionLauncher.cs` starts the vision child and kills it on every exit path | done | resolved |
@@ -87,11 +87,12 @@ Builds/StandaloneWindows64/
   and `--hidden-import` for the local modules. `pose_sender.res()` resolves
   data via `sys._MEIPASS` when frozen and relative paths otherwise, so the same
   source runs both ways.
-- ~~Recording is editor-only.~~ **Resolved by decision:** recording remains an
-  Editor-only authoring feature. `GameObjectRecorder` lives in `UnityEditor`
-  and a real `.anim` asset cannot be written at runtime, so the app will play
-  back and drive the avatar but takes are captured in the Editor. Stated as a
-  limitation in the report.
+- ~~Recording is editor-only.~~ **Resolved in v0.18.0 by implementing it.**
+  `GameObjectRecorder` does live in `UnityEditor`, so the Editor `.anim` path
+  cannot work in a player -- but that only rules out *that* implementation, not
+  recording itself. `MotionRecorder` samples the rig at runtime and exports BVH,
+  the standard mocap interchange format. Both paths are kept: `.anim` for use
+  inside Unity, BVH for everything else.
 - **Clean-machine testing** — largely answered by a dependency audit rather
   than a second laptop. Running both executables with Python and Unity scrubbed
   from PATH, and enumerating every DLL actually loaded:
@@ -129,7 +130,7 @@ That yields a double-clickable Windows app, which is what was asked for.
 
 | Decision | Options |
 |---|---|
-| ~~Does the app need to record?~~ | **DECIDED: Editor-only recording is acceptable**, documented as a limitation |
-| Should the vision preview window be **visible**? | Visible is useful for framing; hidden looks more like a product |
+| ~~Does the app need to record?~~ | **DECIDED, then reversed.** Editor-only was accepted, then implemented properly in v0.18.0 as runtime BVH export |
+| ~~Should the vision preview window be **visible**?~~ | **DECIDED in v0.18.0: neither.** The OpenCV window is hidden (`nowindow`) and its frames are streamed into the app instead, shown beside the avatar — framing stays visible without a second window |
 | Installer, or a **zip folder**? | Zip is free; an installer is a day with Inno Setup |
 | Keep `com.unity.ai.inference`? | Removing saves ~14 MB and most of the build time |

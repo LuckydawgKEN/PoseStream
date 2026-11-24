@@ -2,7 +2,7 @@
 
 Everything you need to run, understand and work on PoseStream.
 
-**Version:** v0.17.0 "Standalone"
+**Version:** v0.18.0 "Application"
 **Repo:** github.com/LuckydawgKEN/PoseStream (private — ask Anuvrat for access)
 **Team:** Anuvrat Deswal, Devansh Srivastava, Tanishka Aggrawal, Jalaj Singhal
 **Mentor:** Dr. Bhupendra Singh
@@ -94,16 +94,38 @@ contains the avatar, the ground, the camera and the driver — nothing to wire u
 
 If you just want to use PoseStream rather than develop it, use the packaged app:
 
-1. Unzip `PoseStream_App_v0.17.0.zip` anywhere and double-click **`PoseStream.exe`**.
+1. Double-click **`PoseStream.exe`** in `Builds/PoseStream_v0.18.0/`.
 2. If Windows says *"Windows protected your PC"* → **More info → Run anyway**.
    That is SmartScreen complaining the app is not code-signed, not a virus warning.
-3. Stand back, click **Calibrate (T-pose)**, hold still, then move.
+3. You get a **start menu**. Pick your camera from the list — it shows real
+   device names, so "Iriun Webcam" is unambiguously your phone.
+4. Press **Start**. The camera is not touched until this point; the webcam light
+   stays off while the menu is up.
+5. Stand back so your whole body is in frame, press **Calibrate**, hold still
+   through the countdown, then move.
 
-No Python, no Unity, no install. The app starts the vision process itself and
-shuts it down when you close it. See `README_FIRST.txt` inside the zip.
+You now see the **camera view and skeleton on the left** and the **avatar on the
+right**, in one window. Those frames come from the vision process rather than
+from Unity, because a webcam can only be opened by one program at a time — which
+is also why you get the skeleton overlay for free.
 
-> Recording is **not** available in the app — it is an Editor-only feature
-> (see 6a).
+**Record a take:** press **Record take**, perform, then **Stop and save**. The
+file lands in `Recordings/` next to the exe as a `.bvh`, which Blender, Maya and
+MotionBuilder open directly. The HUD tells you the filename.
+
+**Stop** releases the webcam and returns you to the menu. **Esc** works too.
+
+### If the app says the camera is unavailable
+
+A Windows desktop app gets **no camera permission popup** — unlike a phone app,
+there is one global switch for all desktop apps. If it is off, opening the camera
+just fails. The app detects this and shows a screen with a button that takes you
+straight to the setting. The three real causes, in order of likelihood:
+
+1. **Settings → Privacy & security → Camera → "Let desktop apps access your
+   camera"** is off.
+2. Another app already has the camera — Teams, Zoom, Meet, the Camera app.
+3. Using your phone: Iriun must be running and connected *before* you press Start.
 
 ## 3b. Running from source (development)
 
@@ -218,8 +240,23 @@ identity. Someone standing in your spot at your distance can fool it.
 
 | File | What it does |
 |---|---|
-| **`HumanoidPoseDriver.cs`** | Everything. Receives UDP on a background thread, calibrates, rotates bones, moves the root, plants the feet. |
+| **`HumanoidPoseDriver.cs`** | The core. Receives UDP on a background thread, calibrates, rotates bones, moves the root, plants the feet. |
+| **`AppShell.cs`** | The application: start menu, camera picker, live side-by-side view, camera-unavailable screen. Builds its Canvas UI in code, so there is nothing in the scene to come unwired. |
+| **`CameraFeed.cs`** | Receives the annotated camera frames over TCP :5007 and exposes them as a texture. Connects out; never binds a port. |
+| **`VisionLauncher.cs`** | Starts and stops the vision process on request, captures its output so failures can be explained, and asks it for the camera list. |
+| **`MotionRecorder.cs`** | Runtime recording, exports BVH. Works in a build. |
+| `PoseRecorder.cs` | Editor-only recording, exports a Unity `.anim`. |
 | `SkeletonViz.cs` | Optional ball-and-stick "crash dummy" view. Not attached by default. |
+
+**Two things in here will bite you if you do not know them:**
+
+- `AppShell` uses `InputSystemUIInputModule`, **not** `StandaloneInputModule`.
+  This project is set to the new Input System only, where the latter compiles
+  fine and then silently never registers a click. If you add UI and the buttons
+  do nothing, this is why.
+- The driver and `CameraFeed` start their threads in `OnEnable`, not `Start`.
+  Unity does not re-run `Start` when a component is re-enabled, so a `Start`-based
+  thread dies on the first disable and never comes back.
 
 #### How retargeting works
 
@@ -268,23 +305,51 @@ returns to standing height above the floor. He plants instead of floating.
 
 ## 6a. Recording a take
 
-In the **Unity Editor** (not the app), `PoseRecorder` on the Avatar captures a
-performance into a real Unity `AnimationClip`.
+There are **two recorders**, and which one you want depends on where the take is
+going.
 
-1. Press Play, calibrate as usual.
-2. Click **● Record take** (under the Calibrate button).
-3. Perform, then click **■ Stop & Save**.
+### In the app — BVH (`MotionRecorder`)
 
-The clip is written to `Assets/Recordings/PoseStream_Take_<timestamp>.anim` and
-selected in the Project window. You can replay it with the webcam and the Python
-process shut down, drop it on a Timeline, or retarget it to another character.
+Press **Record take**, perform, press **Stop and save**. The file lands in
+`Recordings/` next to the exe as `PoseStream_Take_<timestamp>.bvh`.
 
-**Why Editor-only:** it uses `GameObjectRecorder`, a `UnityEditor` class, and a
-real `.anim` asset cannot be authored at runtime. Deliberate scope decision.
+BVH is the standard motion-capture interchange format: drag it into Blender
+(*File → Import → Motion Capture (.bvh)*), Maya or MotionBuilder. It is plain
+text, so you can open it and read it.
+
+### In the Editor — Unity clip (`PoseRecorder`)
+
+Press Play, calibrate, then use `PoseRecorder` on the Avatar. The clip is written
+to `Assets/Recordings/PoseStream_Take_<timestamp>.anim` and selected in the
+Project window — replayable with the webcam off, droppable on a Timeline,
+retargetable to another character.
+
+**Why two?** `GameObjectRecorder` belongs to `UnityEditor` and cannot exist in a
+built player, so the app needs its own implementation. `.anim` is the better
+format inside Unity; BVH is the portable one. They are separate code paths, so if
+you change *what* gets captured, change both.
+
+**If you touch the BVH writer, read this.** A BVH reader composes rotation
+channels in the order they are **declared**. Unity's docs describe its Euler
+angles as "z, then x, then y", which reads as Z-X-Y — but Unity's angles actually
+compose as `Ry·Rx·Rz`, so the channels are declared `Yrotation Xrotation
+Zrotation`. Getting this wrong produces a file that is internally perfect and
+reconstructs only under the wrong order, so Blender mangles every pose while
+nothing looks broken from Unity's side. It was caught by running forward
+kinematics over the export in Python and comparing against Unity's own joint
+world positions — agreement is now 0.00077 cm across 65 joints. Re-run that check
+if you change the writer.
 
 ## 6b. Building the app yourself
 
 Two halves. **Vision process** (from `python/`):
+
+```bash
+.\.venv\Scripts\python.exe -m PyInstaller --noconfirm posestream-vision.spec
+```
+
+`posestream-vision.spec` is committed and **is** the recipe — use it rather than
+retyping flags. For reference, it was generated from:
 
 ```bash
 .\.venv\Scripts\python.exe -m PyInstaller --noconfirm --clean --onedir ^
@@ -292,12 +357,26 @@ Two halves. **Vision process** (from `python/`):
   --add-data "models;models" ^
   --add-data "<mediapipe>/modules;mediapipe/modules" ^
   --collect-all mediapipe ^
-  --hidden-import camera --hidden-import one_euro --hidden-import subject_lock ^
+  --collect-all pygrabber --collect-all comtypes ^
+  --hidden-import camera --hidden-import one_euro ^
+  --hidden-import subject_lock --hidden-import preview_server ^
   src\pose_sender.py
 ```
 
 Find `<mediapipe>` with:
 `python -c "import mediapipe,os;print(os.path.dirname(mediapipe.__file__))"`
+
+**Two of those flags are not optional, and the failure is build-only:**
+
+- `--hidden-import preview_server` — the module that streams frames to the app.
+  Without it the app shows a black camera panel.
+- `--collect-all pygrabber --collect-all comtypes` — the camera list imports
+  these lazily inside a function, so PyInstaller's static analysis misses them.
+  Without them the camera picker is **empty in the build only**, while working
+  perfectly from source.
+
+The output is ~383 MB in `python/dist/posestream-vision/`. Both `python/build/`
+and `python/dist/` are gitignored.
 
 **Unity app:** File → Build Settings → Windows → Build.
 
@@ -307,6 +386,33 @@ Then copy the PyInstaller output into a `vision` folder beside the app:
 PoseStream.exe
 vision/posestream-vision.exe
 ```
+
+Delete Unity's `PoseStream_BurstDebugInformation_DoNotShip` folder from the
+bundle — it is named that for a reason. Final size: ~484 MB.
+
+**Sanity-check the frozen exe before shipping it**, from the app folder:
+
+```bash
+.\vision\posestream-vision.exe --list-cameras
+```
+
+It should print one line of JSON naming your real devices. If it prints an empty
+list, the `pygrabber` flags above are missing.
+
+### Syncing the Unity project into the repo
+
+```bash
+powershell -ExecutionPolicy Bypass -File .\sync-unity.ps1
+```
+
+This copies the live Unity project into `unity-project/`. It **never deletes**:
+anything present only in the mirror is listed as ORPHANED and left alone. If the
+list is genuinely stale, re-run with `-Purge`.
+
+> **Never put a new asset in `unity-project/`.** It is a generated mirror. Put it
+> in the live project (`C:\Users\Anuvrat\pose stream\Assets\...`) and sync.
+> The script used to run `robocopy /MIR`, which silently destroyed a model that
+> had been dropped into the mirror by hand — that is why deletion is opt-in now.
 
 `VisionLauncher` on the `VisionLauncher` object finds it there.
 
@@ -396,14 +502,19 @@ before concluding anything about it.
 Body and hand tracking, adaptive smoothing, UDP streaming, camera selection by
 name, occlusion handling, hand fallback, subject lock, confidence logging.
 
-In Unity: arms, legs, spine, head and fingers; root motion; ground lock; T-pose
-calibration; ground plane and framed camera; take recording to an `.anim` clip.
+In Unity: arms, legs, spine, head and fingers; root motion; ground lock;
+calibration; ground plane and framed camera.
 
 Performance: ~**25 fps / 41 ms** end-to-end (was 12.3 / 94) after moving frame
 capture to its own thread and switching to a lighter split detection backend.
 
 Packaged as a **standalone Windows app** — one executable, no Python or Unity
-needed.
+needed — with a start menu, a camera picker showing real device names, and a
+side-by-side view of the camera feed and the avatar. The camera opens only when
+you press Start.
+
+Recording works **both** ways: BVH from the app (opens in Blender), and a Unity
+`.anim` clip from the Editor.
 
 ---
 

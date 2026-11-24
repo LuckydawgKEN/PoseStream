@@ -4,7 +4,7 @@
 **Course:** Minor Project, UPES
 **Team:** Anuvrat Deswal, Devansh Srivastava, Tanishka Aggrawal, Jalaj Singhal
 **Mentor:** Dr. Bhupendra Singh
-**Current version:** v0.14.5 "First Steps"
+**Current version:** v0.18.0 "Application"
 **Repository:** github.com/LuckydawgKEN/PoseStream (private)
 
 > **Note on versioning.** Development was continuous rather than tagged release
@@ -61,6 +61,8 @@ per-character rescaling.
 | v0.15.0 | Performance: threaded capture + split detection backend | Python |
 | v0.16.0 | Take recording to a Unity AnimationClip | Unity |
 | v0.17.0 | Standalone Windows application | Both |
+| v0.17.1 | Code review: eleven defects fixed | Both |
+| v0.18.0 | Application shell, side-by-side view, runtime BVH recording | Both |
 
 ### v0.1.0 — Perception pipeline
 
@@ -223,11 +225,14 @@ A performance can be captured to a real Unity `AnimationClip` via
 posed it. A recorded take replays with the webcam and the Python process shut
 down, and can be placed on a Timeline or retargeted to another character.
 
-**Limitation (deliberate):** `GameObjectRecorder` is a `UnityEditor` class and a
-real `.anim` asset cannot be authored at runtime, so **recording works in the
-Unity Editor only and is not available in a standalone build**. This was
-accepted as a scope decision: the standalone application plays back and drives
-the avatar, while takes are captured in the Editor as an authoring step.
+**Limitation at the time:** `GameObjectRecorder` is a `UnityEditor` class and a
+real `.anim` asset cannot be authored at runtime, so recording worked in the
+Unity Editor only and was not available in a standalone build. This was accepted
+as a scope decision.
+
+*Superseded in v0.18.0*, which adds a second, runtime recorder exporting BVH, so
+the application can record and export without the Editor. The `.anim` path is
+retained for use inside Unity.
 
 ---
 
@@ -289,6 +294,123 @@ both executables were run with Python and Unity removed from the environment
 
 Final package: **483 MB installed, 200 MB compressed.**
 
+### v0.17.1 — Code review and defect fixes
+
+With the application working, the driver and vision code were reviewed
+systematically rather than only when something visibly broke. Eleven defects
+were found and fixed. Five would have affected a demonstration:
+
+**Invalid finger rotations.** Hand segments skipped at calibration kept a
+zero-initialised `Quaternion(0,0,0,0)` as their rest rotation -- which is not the
+identity quaternion but an invalid one -- and the per-frame code drove every
+finger segment regardless of whether a rest pose had ever been captured. Since
+hands are detected on only about 2% of frames at performing distance, calibrating
+there left all thirty finger segments invalid, and the finger bones went to `NaN`
+as soon as a hand was seen. Segments now record whether their rest pose was
+captured, and capture it the first time that hand actually appears.
+
+**Calibration silently cancelled.** The sender transmits a packet when *either*
+the body or a hand is visible, so it emits an empty pose array when the body is
+gated off. The driver treated any such packet as a reason to reset the
+calibration countdown, so a single frame of shoulder gating during the three
+second countdown aborted calibration with no message -- the user presses the
+button repeatedly and nothing happens. Only an actual loss of data cancels now.
+
+**Undetectable camera loss.** The threaded frame grabber retried failed reads
+with no delay, so a disconnected camera spun a CPU core at full speed; worse, its
+`read()` kept returning the last good frame forever, so the main loop could never
+observe that the camera had gone. The application would sit with a frozen avatar
+reporting itself healthy. Failures are now paced, latched after about two
+seconds, and reported.
+
+**Disabling the driver killed it permanently.** The receive thread was created in
+`Start()`, which Unity does not re-run when a component is re-enabled, so one
+disable ended reception for the remainder of the session -- while the on-screen
+message blamed the Python sender. Moved to `OnEnable`/`OnDisable`.
+
+**Overlapping controls.** The recorder's button was positioned for the older
+debug overlay and now drew inside the newer interface panel, where a click could
+land on the wrong control.
+
+The remaining six were a root-motion and ground-lock conflict (both wrote the
+body's vertical position each frame toward different targets, so a planted foot
+settled on a blend of the two and never quite reached the floor), a command-line
+parser that crashed on a documented argument form, a filter that was not reset
+when the body left frame, a configuration flag that was declared but never read
+while its tooltip promised behaviour that did not exist, and two dead fields.
+
+**A tooling fault was fixed in the same pass.** The script that mirrors the Unity
+project into the repository used `robocopy /MIR`, which deletes anything in the
+mirror that is absent from the source. The mirror looks like an ordinary source
+folder, so placing a new model in it was a natural thing to do -- and the next
+mirror run destroyed it without warning, with no recycle-bin entry. One asset was
+lost this way. Deletion is now opt-in: the script reports anything present only
+in the mirror and leaves it alone unless explicitly asked to purge.
+
+### v0.18.0 — Application shell, side-by-side view and runtime recording
+
+v0.17.0 made the system launchable; it did not make it an application. It opened
+the webcam the instant it started, presented a debug overlay, and raised a second
+full-screen OpenCV window that was never designed to be seen.
+
+**The camera now opens only on request.** The launcher no longer starts the
+vision process from `Start()`. The webcam indicator stays off while the menu is
+displayed, and the camera is opened when the user presses Start and released when
+they press Stop.
+
+**Side-by-side presentation.** The camera view is shown inside the application,
+beside the avatar, so an observer can see the tracking and the result together.
+This required a decision: a webcam can be opened by only one process, so Unity
+cannot take its own capture while the vision process holds the device. The frames
+are therefore transferred from the vision process, which turns out to be an
+advantage rather than a cost -- that process has already drawn the skeleton, the
+subject-lock state and the hand overlays onto them, so the application receives
+the entire tracking visualisation without duplicating any of it.
+
+Frames are served over TCP as a four-byte length followed by JPEG data. Frames
+are dropped rather than queued, so a slow consumer loses frame rate instead of
+adding latency to the avatar. The vision process listens and the application
+connects, deliberately in that direction: a leaked socket in Unity had already
+cost this project a long debugging session, so the application binds no ports.
+Measured cost of serving a frame: **0.31 ms** on a representative frame and
+0.53 ms on pure noise, against a 41 ms budget.
+
+**Interface.** A Canvas-based interface provides a start menu, a camera picker
+listing real device names, a starting screen, the live side-by-side view with
+status and controls, and a camera-unavailable screen. One detail is worth
+recording: this project is configured for the new Input System only, under which
+Unity's `StandaloneInputModule` compiles correctly and then silently never
+registers a click. The interface uses `InputSystemUIInputModule`; the obvious
+choice would have produced a convincing menu in which no button worked.
+
+**Camera permission.** A Windows desktop application receives no camera
+permission prompt -- unlike a phone or Store application, there is a single
+global setting for all desktop applications. When it is off, opening the camera
+simply fails with no explanation, which presents as a crash. The application now
+detects the failure and explains the three real causes, with a button that links
+directly to the relevant Windows settings page.
+
+**Runtime recording and export.** Recording was previously unavailable in a
+built application, for a structural reason: `GameObjectRecorder` belongs to
+`UnityEditor` and cannot exist in a player. Since recordable, exportable motion
+was an explicit requirement, a second recorder was added that works at runtime
+and exports **BVH**, the standard motion-capture interchange format, which
+Blender, Maya and MotionBuilder import directly. The Editor's `.anim` export is
+retained, as it remains the better format for use inside Unity.
+
+One defect here is worth documenting because it would have been invisible without
+deliberate verification. A BVH reader composes rotation channels in the order
+they are *declared*. Unity's documentation describes its Euler angles as "z, then
+x, then y", which reads as a Z-X-Y declaration, but Unity's angles in fact
+compose as `Ry·Rx·Rz`. The first export was therefore internally perfect and
+reconstructed correctly only under Y-X-Z, meaning any standard importer would
+have applied the channels as declared and mangled every pose. It was caught by
+writing a parser that performs forward kinematics over the exported file and
+compares the result against a reference dump of Unity's own joint world
+positions: the incorrect ordering showed as errors around one metre, while the
+corrected file agrees to **0.00077 cm** across 65 joints with bone lengths
+constant to six decimal places.
+
 ---
 
 ## 4. Rejected development branch
@@ -322,11 +444,15 @@ invalid. The reliable method is a forced synchronous import followed by
 Body and hand tracking; adaptive smoothing; UDP streaming; camera selection;
 occlusion handling; hand fallback; subject lock; confidence logging. In Unity:
 rotation retargeting of arms, legs, spine, head and fingers; root motion; ground
-lock; T-pose calibration; take recording to an animation clip.
+lock; calibration; take recording.
 
-The system is also packaged as a **standalone Windows application**: a single
-executable that starts the vision process itself, requires no Python or Unity
-installation, and shuts the vision process down on exit.
+The system is also packaged as a **standalone Windows application** with a start
+menu, a camera picker listing real device names, and a side-by-side view showing
+the camera and the tracked skeleton beside the driven avatar. It requires no
+Python or Unity installation, opens the camera only when asked, releases it on
+request, and shuts the vision process down on exit. Performances can be recorded
+and exported as BVH from the application itself, and as a Unity animation clip
+from the Editor.
 
 ### Not implemented
 
@@ -360,11 +486,17 @@ the achieved range of motion.
 **Monocular depth.** Depth from a single camera is inherently noisy, which limits
 forward and backward accuracy and makes limb twist unrecoverable.
 
-**Recording is Editor-only.** Takes are captured with `GameObjectRecorder`, a
-`UnityEditor` class; a real `.anim` asset cannot be written at runtime. Recording
-is therefore unavailable in a standalone build. This is a deliberate scope
-decision rather than an oversight -- the application drives and plays back the
-avatar, and recording is treated as an Editor authoring step.
+**Two recorders, by necessity.** `GameObjectRecorder` belongs to `UnityEditor`,
+so the Editor's `.anim` export cannot exist in a built application. Runtime
+recording therefore uses a separate implementation exporting BVH. The two
+formats are complementary rather than redundant -- `.anim` is directly usable
+inside Unity, BVH is portable to other tools -- but they are separate code paths,
+and a change to what is captured has to be made in both.
+
+**Exported takes have not been opened in an animation package.** The BVH export
+is verified numerically, by forward kinematics against Unity's own joint
+positions, to 0.00077 cm. It has not yet been imported into Blender, so
+convention mismatches that a numeric check cannot detect remain possible.
 
 **Unsigned application.** The executable is not code-signed, so Windows
 SmartScreen warns on first run on an unfamiliar machine. This is a trust prompt
@@ -391,5 +523,4 @@ other with a single fixed camera.
 5. Learned temporal smoothing in place of the hand-tuned filter.
 6. Port perception into Unity using Sentis and an ONNX pose model, removing the
    Python process entirely and reducing the application to a single executable.
-7. Runtime take recording, so performances can be captured from the standalone
-   application rather than only in the Unity Editor.
+7. Code-sign the executable to remove the SmartScreen warning on first run.
