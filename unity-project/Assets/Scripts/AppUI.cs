@@ -1,8 +1,8 @@
 using UnityEngine;
 
 /// <summary>
-/// The app's on-screen interface: a status panel, a big Calibrate button, live
-/// performance figures, and simple controls.
+/// The app's on-screen interface: a status panel, a big Calibrate button, and
+/// simple controls.
 ///
 /// Drawn with IMGUI on purpose. It needs no Canvas, no prefabs and no scene
 /// wiring, so it cannot be broken by someone rearranging the hierarchy, and it
@@ -30,9 +30,6 @@ public class AppUI : MonoBehaviour
     Texture2D texPanel, texAccent, texAccentHi, texTrack;
     GUIStyle sTitle, sStatus, sLabel, sSmall, sButton, sPanel;
     bool built;
-
-    // rolling FPS of received packets
-    int lastTick; float fps; bool wasReceiving;
 
     void Start()
     {
@@ -78,27 +75,22 @@ public class AppUI : MonoBehaviour
         built = true;
     }
 
-    void Update()
-    {
-        if (driver == null) return;
-
-        // estimate incoming packet rate from the driver's receive flag flipping
-        bool r = driver.IsReceiving;
-        if (r && !wasReceiving) lastTick = System.Environment.TickCount;
-        wasReceiving = r;
-        if (!r) fps = 0f;
-    }
-
     void OnGUI()
     {
         if (!built) Build();
 
-        // H toggles the overlay so it can be hidden for a clean screenshot
+        // H toggles the overlay so it can be hidden for a clean screenshot.
+        // Esc is handled HERE, before the hidden early-out below, because
+        // returning early also silently disabled the documented way to quit.
         var e = Event.current;
-        if (e != null && e.type == EventType.KeyDown && e.keyCode == KeyCode.H) visible = !visible;
+        if (e != null && e.type == EventType.KeyDown)
+        {
+            if (e.keyCode == KeyCode.H) visible = !visible;
+            if (e.keyCode == KeyCode.Escape) Application.Quit();
+        }
         if (!visible)
         {
-            GUI.Label(new Rect(12, 8, 300, 20), "H - show interface", sSmall);
+            GUI.Label(new Rect(12, 8, 300, 20), "H - show interface     Esc - quit", sSmall);
             return;
         }
 
@@ -157,9 +149,5 @@ public class AppUI : MonoBehaviour
         GUI.Label(new Rect(cx, y, cw, 18), "Driving: " + (parts.Trim().Length == 0 ? "nothing" : parts.Trim()), sSmall);
         y += 20f;
         GUI.Label(new Rect(cx, y, cw, 18), "H hide interface     Esc quit", sSmall);
-
-        // Esc quits (a windowed app still wants an explicit exit)
-        if (e != null && e.type == EventType.KeyDown && e.keyCode == KeyCode.Escape)
-            Application.Quit();
     }
 }

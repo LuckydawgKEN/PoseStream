@@ -15,6 +15,7 @@ Run (from the `python` folder):
 """
 
 import os
+import re
 import sys
 import time
 import socket
@@ -32,6 +33,36 @@ from subject_lock import SubjectLock        # keeps the skeleton on ONE person
 
 # ---- add src/ to import path so `from one_euro import ...` works anywhere ----
 # (kept simple: we run from the project, and src is the working import root)
+
+# --------------------------------------------------------------------------
+# COMMAND LINE
+# Parsed by SHAPE rather than by position, so every documented form works and
+# none is silently ignored:
+#     pose_sender.py 1 960x540 holistic
+#     pose_sender.py holistic 1 960x540     (same thing)
+#     pose_sender.py holistic               (no longer a ValueError crash)
+# "--parent <pid>" is consumed here too, so the PID can never be mistaken for
+# a camera number.
+# --------------------------------------------------------------------------
+_tokens, _skip_next = [], False
+for _a in sys.argv[1:]:
+    if _skip_next:
+        _skip_next = False
+        continue
+    if _a == "--parent":
+        _skip_next = True
+        continue
+    _tokens.append(_a)
+
+_is_res = lambda t: re.fullmatch(r"\d+x\d+", t.lower()) is not None
+ARG_BACKEND = next((t.lower() for t in _tokens if t.lower() in ("split", "holistic")), None)
+ARG_RES     = next((t.lower() for t in _tokens if _is_res(t)), None)
+ARG_CAM     = next((int(t) for t in _tokens if t.isdigit()), None)
+_unknown = [t for t in _tokens
+            if t.lower() not in ("split", "holistic") and not _is_res(t) and not t.isdigit()]
+if _unknown:
+    print("ignoring unrecognised argument(s): " + " ".join(_unknown))
+    print("usage: pose_sender.py [camera-number] [WIDTHxHEIGHT] [split|holistic]")
 
 # --------------------------------------------------------------------------
 # UDP pipe to Unity
@@ -108,10 +139,7 @@ else:
 # distance (25.3 fps / 41 ms vs holistic 13.1 fps / 89 ms, same spot, same run).
 # Trade-off: holistic finds hands via the pose wrist, so it detects them
 # slightly better at distance. Switch back with:  pose_sender.py 1 holistic
-BACKEND = "split"
-for _a in sys.argv[1:]:
-    if _a.lower() in ("split", "holistic"):
-        BACKEND = _a.lower()
+BACKEND = ARG_BACKEND or "split"
 
 HAND_EVERY = 3        # split mode: refresh hands every N frames; reuse in between
 
@@ -234,7 +262,7 @@ PROC_W, PROC_H = 960, 540      # capture/inference resolution. Higher = sharper 
 HAND_FALLBACK_EVERY = 3        # run the standalone hand model only every N frames
                                # (hold-last-pose covers the gaps). 1 = every frame.
 
-preferred = int(sys.argv[1]) if len(sys.argv) > 1 else None   # 1-based cam number; skips prompt
+preferred = ARG_CAM     # 1-based cam number; skips the prompt when supplied
 
 # ---- parent watchdog -------------------------------------------------------
 # When launched by the Unity app we are given its PID. If that process dies
@@ -267,8 +295,8 @@ def _parent_alive():
 # Optional 2nd arg overrides the capture resolution, e.g.  pose_sender.py 1 640x360
 # Lower = higher FPS (smoother) but weaker landmarks at distance. Measure the
 # trade-off with benchmark/benchmark.py rather than guessing.
-if len(sys.argv) > 2 and "x" in sys.argv[2].lower():
-    _w, _h = sys.argv[2].lower().split("x")
+if ARG_RES:
+    _w, _h = ARG_RES.split("x")
     PROC_W, PROC_H = int(_w), int(_h)
 print(f"capture {PROC_W}x{PROC_H}  hand-fallback every {HAND_FALLBACK_EVERY} frames")
 cap, CAM = open_camera(preferred, width=PROC_W, height=PROC_H)  # asks which camera
@@ -386,6 +414,8 @@ try:
             cv2.circle(frame, pts[R_WRIST], 8, (0,0,255), -1)  # right wrist = red
         else:
             f_pose.reset()
+            f_pose_px.reset()   # reset BOTH, or the drawn skeleton smears in
+                                # from wherever you left the frame
             cv2.putText(frame, "body not in frame - step back so head & shoulders show",
                         (12, h - 16), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 255), 2)
 

@@ -123,8 +123,9 @@ public class PoseRecorder : MonoBehaviour
         if (!showButton || !Application.isPlaying) return;
 
         var style = new GUIStyle(GUI.skin.button) { fontSize = 16 };
-        // sit under the driver's own Calibrate button
-        var r = new Rect(12, 110, 240, 42);
+        // Clear of BOTH overlays: AppUI's panel covers y 16..252 and the driver's
+        // own built-in GUI ends at y 101, so y=264 never collides with either.
+        var r = new Rect(12, 264, 240, 42);
 
         if (IsRecording)
         {

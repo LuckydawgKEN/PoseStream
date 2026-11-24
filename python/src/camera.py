@@ -13,6 +13,8 @@ Pass the cam number on the command line to skip the prompt:
     python src\\pose_sender.py 2     # Iriun
 """
 import sys
+import time
+
 import cv2
 
 try:
@@ -138,6 +140,8 @@ class FrameGrabber:
         self._lock = threading.Lock()
         self._frame = None
         self._running = True
+        self._alive = True
+        self._fail = 0
         self._seq = 0
         self._t = threading.Thread(target=self._loop, daemon=True)
         self._t.start()
@@ -151,19 +155,34 @@ class FrameGrabber:
                     return
             _time.sleep(0.01)
 
+    MAX_FAILS = 60          # ~2 s of failed reads => the camera is really gone
+
     def _loop(self):
         while self._running:
             ok, f = self.cap.read()
             if not ok:
+                # Never spin here: a disconnected camera fails INSTANTLY, which
+                # used to peg a CPU core. And latch the failure, because read()
+                # otherwise keeps handing back the last good frame forever, so
+                # the caller can never tell that the camera died.
+                self._fail += 1
+                if self._fail >= self.MAX_FAILS:
+                    with self._lock:
+                        self._alive = False
+                    print("camera stopped delivering frames "
+                          "- unplugged or disconnected; shutting down")
+                    return
+                time.sleep(0.03)
                 continue
+            self._fail = 0
             with self._lock:
                 self._frame = f
                 self._seq += 1
 
     def read(self):
-        """Newest frame, or (False, None) if none has arrived yet."""
+        """Newest frame, or (False, None) if none arrived or the camera died."""
         with self._lock:
-            if self._frame is None:
+            if self._frame is None or not self._alive:
                 return False, None
             return True, self._frame.copy()
 
