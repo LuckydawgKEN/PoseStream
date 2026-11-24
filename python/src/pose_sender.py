@@ -21,6 +21,22 @@ import time
 import socket
 import json
 
+# ---- FAST PATH: list the cameras and exit ---------------------------------
+# The app calls this to fill its camera dropdown, so it has to answer in
+# milliseconds. It is handled HERE, before cv2 and mediapipe are imported,
+# because those cost seconds and none of it is needed just to read device
+# names. Output is one line of JSON on stdout, nothing else.
+if "--list-cameras" in sys.argv:
+    try:
+        from pygrabber.dshow_graph import FilterGraph
+        _names = FilterGraph().get_input_devices()
+    except Exception as _exc:          # pygrabber missing, or a COM failure
+        print(json.dumps({"error": str(_exc), "cameras": []}))
+        raise SystemExit(0)
+    print(json.dumps({"cameras": [{"n": i + 1, "name": nm}
+                                  for i, nm in enumerate(_names)]}))
+    raise SystemExit(0)
+
 import cv2
 import numpy as np
 import mediapipe as mp
@@ -30,6 +46,7 @@ from mediapipe.tasks.python import vision
 from one_euro import OneEuroFilter          # our jitter filter (same folder)
 from camera import open_camera, FrameGrabber  # camera picker + threaded grab
 from subject_lock import SubjectLock        # keeps the skeleton on ONE person
+from preview_server import PreviewServer    # hands the view to the Unity app
 
 # ---- add src/ to import path so `from one_euro import ...` works anywhere ----
 # (kept simple: we run from the project, and src is the working import root)
@@ -54,15 +71,28 @@ for _a in sys.argv[1:]:
         continue
     _tokens.append(_a)
 
+_FLAGS  = ("nowindow", "nopreview")
 _is_res = lambda t: re.fullmatch(r"\d+x\d+", t.lower()) is not None
+_known  = lambda t: (t.lower() in ("split", "holistic") or t.lower() in _FLAGS
+                     or _is_res(t) or t.isdigit())
 ARG_BACKEND = next((t.lower() for t in _tokens if t.lower() in ("split", "holistic")), None)
 ARG_RES     = next((t.lower() for t in _tokens if _is_res(t)), None)
 ARG_CAM     = next((int(t) for t in _tokens if t.isdigit()), None)
-_unknown = [t for t in _tokens
-            if t.lower() not in ("split", "holistic") and not _is_res(t) and not t.isdigit()]
+ARG_FLAGS   = set(t.lower() for t in _tokens if t.lower() in _FLAGS)
+_unknown    = [t for t in _tokens if not _known(t)]
 if _unknown:
     print("ignoring unrecognised argument(s): " + " ".join(_unknown))
-    print("usage: pose_sender.py [camera-number] [WIDTHxHEIGHT] [split|holistic]")
+    print("usage: pose_sender.py [camera-number] [WIDTHxHEIGHT] [split|holistic]"
+          " [nowindow] [nopreview]")
+
+# nowindow : do not open the OpenCV window. The app shows these frames in half
+#            its own window, so a second fullscreen window is just confusing.
+#            NOTE: the ESC and L keys live on that window, so with nowindow the
+#            app owns the lifecycle (it kills us, and the --parent watchdog is
+#            the backstop).
+# nopreview: do not serve frames at all -- plain headless sender.
+SHOW_WINDOW   = "nowindow" not in ARG_FLAGS
+SERVE_PREVIEW = "nopreview" not in ARG_FLAGS
 
 # --------------------------------------------------------------------------
 # UDP pipe to Unity
@@ -309,8 +339,17 @@ cap = FrameGrabber(_raw_cap)      # from here on, cap.read() returns the FRESHES
 print(f"Streaming holistic pose -> {UDP_IP}:{UDP_PORT}.  ESC to quit.")
 
 WIN = "PoseStream - press ESC to quit"
-cv2.namedWindow(WIN, cv2.WINDOW_NORMAL)
-cv2.setWindowProperty(WIN, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_FULLSCREEN)
+if SHOW_WINDOW:
+    cv2.namedWindow(WIN, cv2.WINDOW_NORMAL)
+    cv2.setWindowProperty(WIN, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_FULLSCREEN)
+else:
+    print("nowindow: the app is showing the camera view instead")
+
+# The app connects to this and draws the frames beside the avatar. Serving is
+# a no-op until something connects, so this costs nothing when running alone.
+preview = PreviewServer() if SERVE_PREVIEW else None
+if preview is not None:
+    print(f"preview: serving frames on 127.0.0.1:{preview.port}")
 
 frame_ts = 0
 frame_count = 0
@@ -505,18 +544,25 @@ try:
         cv2.putText(frame, "L = re-lock onto me    ESC = quit", (12, 52),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.5, (200, 200, 200), 1)
 
-        cv2.imshow(WIN, frame)
-        key = cv2.waitKey(1) & 0xFF
-        if key == 27:                     # ESC
-            break
-        if key in (ord('l'), ord('L')):   # force re-lock onto whoever is in frame
-            if body_present or subject_ok is False:
-                _pl2 = flat(result.pose_landmarks) if result.pose_landmarks else None
-                if _pl2:
-                    lock.force_lock((_pl2[L_SH].x, _pl2[L_SH].y),
-                                    (_pl2[R_SH].x, _pl2[R_SH].y), now)
-                    print("subject lock: re-locked onto current person")
+        # Hand the annotated frame to the app (skeleton overlay included).
+        if preview is not None:
+            preview.send(frame)
+
+        if SHOW_WINDOW:
+            cv2.imshow(WIN, frame)
+            key = cv2.waitKey(1) & 0xFF
+            if key == 27:                     # ESC
+                break
+            if key in (ord('l'), ord('L')):   # re-lock onto whoever is in frame
+                if body_present or subject_ok is False:
+                    _pl2 = flat(result.pose_landmarks) if result.pose_landmarks else None
+                    if _pl2:
+                        lock.force_lock((_pl2[L_SH].x, _pl2[L_SH].y),
+                                        (_pl2[R_SH].x, _pl2[R_SH].y), now)
+                        print("subject lock: re-locked onto current person")
 finally:
+    if preview is not None:
+        preview.close()
     cap.release()
     cv2.destroyAllWindows()
     landmarker.close()

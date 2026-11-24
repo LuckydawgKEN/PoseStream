@@ -421,9 +421,9 @@ MonoBehaviour:
   groundSnap: 12
   moveSmooth: 8
   invertMoveX: 0
-  forceTPoseOnStart: 1
   smooth: 18
   calibrateCountdown: 3
+  showBuiltInGUI: 0
 --- !u!95 &128946763
 Animator:
   serializedVersion: 7
@@ -477,7 +477,7 @@ MonoBehaviour:
   m_EditorClassIdentifier: Assembly-CSharp::PoseRecorder
   target: {fileID: 0}
   saveFolder: Recordings
-  showButton: 1
+  showButton: 0
 --- !u!21 &171002699
 Material:
   serializedVersion: 8
@@ -2469,10 +2469,11 @@ MonoBehaviour:
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::VisionLauncher
   visionExe: vision/posestream-vision.exe
-  cameraNumber: 1
-  extraArgs: 
-  hideConsole: 0
-  launchInEditor: 0
+  extraArgs: nowindow
+  hideConsole: 1
+  editorPython: C:\Users\Anuvrat\OneDrive\Desktop\Major Project\python\.venv\Scripts\python.exe
+  editorScript: C:\Users\Anuvrat\OneDrive\Desktop\Major Project\python\src\pose_sender.py
+  launchInEditor: 1
 --- !u!4 &1588128917
 Transform:
   m_ObjectHideFlags: 0
@@ -2677,6 +2678,73 @@ Transform:
   m_Children:
   - {fileID: 875718143}
   m_Father: {fileID: 1959599804}
+  m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
+--- !u!1 &1857984180
+GameObject:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  serializedVersion: 6
+  m_Component:
+  - component: {fileID: 1857984183}
+  - component: {fileID: 1857984182}
+  - component: {fileID: 1857984181}
+  m_Layer: 0
+  m_Name: App
+  m_TagString: Untagged
+  m_Icon: {fileID: 0}
+  m_NavMeshLayer: 0
+  m_StaticEditorFlags: 0
+  m_IsActive: 1
+--- !u!114 &1857984181
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 1857984180}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 69015dffd805d7e4d8f44af30bf6f42a, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::AppShell
+  driver: {fileID: 0}
+  vision: {fileID: 0}
+  feed: {fileID: 0}
+  recorder: {fileID: 0}
+  sceneCamera: {fileID: 0}
+  startTimeout: 20
+  cameraSplit: 0.5
+--- !u!114 &1857984182
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 1857984180}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 6c6d8b758cead8e42b25591f39b01f22, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::CameraFeed
+  host: 127.0.0.1
+  port: 5007
+  retrySeconds: 1
+--- !u!4 &1857984183
+Transform:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 1857984180}
+  serializedVersion: 2
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: 0, y: 0, z: 0}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_ConstrainProportionsScale: 0
+  m_Children: []
+  m_Father: {fileID: 0}
   m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
 --- !u!1 &1886637787
 GameObject:
@@ -3070,3 +3138,4 @@ SceneRoots:
   - {fileID: 128946764}
   - {fileID: 377904199}
   - {fileID: 1588128917}
+  - {fileID: 1857984183}
