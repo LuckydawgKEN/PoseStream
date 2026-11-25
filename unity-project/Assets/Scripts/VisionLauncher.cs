@@ -159,6 +159,16 @@ public class VisionLauncher : MonoBehaviour
                 };
                 using (var p = Process.Start(psi))
                 {
+                    // Drain stderr ASYNCHRONOUSLY before blocking on stdout.
+                    // Both pipes are redirected, and a redirected pipe nobody
+                    // reads fills its buffer and blocks the child's write. The
+                    // child would then never exit, never close stdout, and
+                    // ReadToEnd below would block forever -- leaving the menu
+                    // stuck on "looking for cameras" with the WaitForExit
+                    // timeout never reached, because it sits after the read.
+                    p.ErrorDataReceived += delegate { };
+                    p.BeginErrorReadLine();
+
                     string stdout = p.StandardOutput.ReadToEnd();
                     p.WaitForExit(15000);
                     names = ParseCameraNames(stdout);

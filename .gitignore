@@ -56,3 +56,8 @@ Builds/
 # both fully regenerable from posestream-vision.spec)
 python/build/
 python/dist/
+
+# Unity crash-recovery scene backups. Not source: Unity writes these itself
+# when the editor is killed mid-edit, and 0.unity was committed by accident.
+unity-project/Assets/_Recovery/
+unity-project/Assets/_Recovery.meta
