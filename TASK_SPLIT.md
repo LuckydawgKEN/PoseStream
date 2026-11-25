@@ -55,14 +55,22 @@ actual presentation machine.
    - **Record from at least 3 people** — a single-subject model will not generalise
    - `python src/gesture/train.py`, then `infer.py` for live prediction
 2. Improve capture quality / framing for full-body tracking
-3. Stream the gesture label through to Unity once trained
+3. Stream the gesture label through to Unity once trained. **One webcam cannot
+   feed two processes**, so `infer.py` cannot run beside the app while the app
+   holds the camera. Either demo it against the Editor / a second camera, or
+   fold the classifier into `pose_sender.py` so one capture feeds both — the
+   second is the real fix and is not done
 
 ### Jalaj — Unity
 1. Learn the driver: `unity-project/Assets/Scripts/HumanoidPoseDriver.cs`
    (see `TEAM_GUIDE.md` §5–6 for how retargeting and every setting works)
 2. Movement refinement — tune `smooth`, `moveScale*`, calibration feel
-3. Receive the gesture label (UDP 5006) and trigger something visible on the
-   avatar when a gesture fires
+3. Gesture label (UDP 5006) — the receiver exists: `GestureReceiver.cs` binds
+   5006, reads the plain-text label `infer.py` sends, and flashes the avatar a
+   different colour per class. Left to do: add it to the avatar in the scene,
+   set `showBuiltInGUI = false` and show `Current` through `AppUI` instead (it
+   exposes `Current` / `IsReceiving` / `GestureColor` in the same shape as the
+   driver), and put a real reaction in `OnGesture()`
 4. Presentation polish: lighting, camera framing, maybe the `SkeletonViz`
    skeleton view as a second visual
 
@@ -80,12 +88,21 @@ actual presentation machine.
    ```
    which writes `benchmark/results/benchmark_table.md` (paste into the report) and
    `benchmark/results/benchmark_chart.png` (put on the results slide).
-2. **Multi-subject testing** — different heights/builds. This validates the core
+2. **A full-body run at performing distance** — every one of the 8 committed
+   runs is at desk distance, where the legs are out of frame (max knee 0.19).
+   `STATUS.md` quotes hip 1.00 / knee 0.94 from live per-joint logging while
+   standing back, but **no committed artifact shows it**. One `far_*` run fixes
+   that; until then the leg claim has no evidence behind it.
+3. **Re-measure the frozen app.** The old `frozen_app` row (0.86 fps, 1164 ms,
+   7 packets in 8.1 s) was measured *during model load* and has been dropped
+   from the CSV — it would have landed next to the 25.3 fps figure on the
+   results slide. Re-run it after the app is warmed up and tracking.
+4. **Multi-subject testing** — different heights/builds. This validates the core
    claim that rotation-based retargeting is body-proportion independent.
-3. **Subject-lock robustness** — have someone walk through frame; count how often
+5. **Subject-lock robustness** — have someone walk through frame; count how often
    the lock is wrongly stolen vs correctly held.
-4. **Gesture accuracy** once trained — confusion matrix, per-class accuracy.
-5. Maintain the bug/limitation log.
+6. **Gesture accuracy** once trained — confusion matrix, per-class accuracy.
+7. Maintain the bug/limitation log.
 
 > On latency: quote the **estimated end-to-end** figure the tool prints, not the
 > transport number. Transport is sub-millisecond because both ends are on one

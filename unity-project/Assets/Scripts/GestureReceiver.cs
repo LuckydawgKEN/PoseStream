@@ -15,10 +15,15 @@ using UnityEngine;
 ///
 /// SETUP
 ///   1. Add this component to the same avatar that has HumanoidPoseDriver.
-///   2. Press Play, then in a third terminal:
+///   2. Press Play (or Start, in the app), then in a separate terminal:
 ///        .venv\Scripts\python.exe src\gesture\infer.py
 ///      (needs models/gesture_mlp.joblib -- train.py must have been run first)
 ///   3. Strike a pose. The avatar flashes and the label shows on screen.
+///
+/// infer.py opens its OWN camera, so it cannot run beside the app while the
+/// app holds the webcam -- one process per camera. Use a second camera, or run
+/// it against the Editor. Folding the classifier into pose_sender.py so one
+/// capture feeds both is the real fix, and is not done yet.
 ///
 /// It only tints materials, never bone rotations, so it cannot fight the
 /// driver's retargeting. Port 5006 is separate from the pose stream on 5005.
@@ -32,8 +37,8 @@ public class GestureReceiver : MonoBehaviour
     public Renderer[] tintTargets;
     [Tooltip("Seconds the flash takes to fade back to the normal colour.")]
     public float flashSeconds = 0.6f;
-    [Tooltip("Show the recognised gesture on screen, under the driver's status line.")]
-    public bool showLabel = true;
+    [Tooltip("Draw the built-in gesture label. Turn OFF when AppUI is present, or you get two overlays.")]
+    public bool showBuiltInGUI = true;
 
     // ---- networking (own thread; a blocking Receive never freezes Unity) ----
     UdpClient client; Thread thread; volatile bool running;
@@ -43,6 +48,17 @@ public class GestureReceiver : MonoBehaviour
     string current = "-";                   // last recognised gesture (for the HUD)
     float flashUntil = -1f;
     Color flashColor = Color.white;
+    float lastGestureAt = -1f;
+
+    // ---- read-only API for AppUI (same shape as HumanoidPoseDriver's) ----
+    /// <summary>Last recognised gesture, or "-" if none has arrived yet.</summary>
+    public string Current => current;
+    /// <summary>Has a gesture arrived recently? Labels only come on CHANGE, so this window is long.</summary>
+    public bool IsReceiving => (Environment.TickCount - lastRecvTicks) < 10000;
+    /// <summary>Seconds since the last gesture fired, or -1 if none has.</summary>
+    public float SecondsSinceGesture => lastGestureAt < 0f ? -1f : Time.time - lastGestureAt;
+    /// <summary>The colour this gesture flashes, so a UI can match it.</summary>
+    public Color GestureColor => flashColor;
 
     // the tinted materials + their original colours, so a flash can fade back
     Material[] mats; Color[] baseColors;
@@ -116,6 +132,7 @@ public class GestureReceiver : MonoBehaviour
             current = got;
             OnGesture(got);
             flashUntil = Time.time + flashSeconds;
+            lastGestureAt = Time.time;
         }
 
         // fade the flash out: k = 1 right after a gesture, 0 once it has faded
@@ -153,10 +170,10 @@ public class GestureReceiver : MonoBehaviour
 
     void OnGUI()
     {
-        if (!showLabel) return;
+        if (!showBuiltInGUI) return;        // AppUI is drawing instead
         // labels only arrive when the gesture CHANGES, so a long staleness
         // window -- otherwise holding one pose would read as "feed dead".
-        bool flowing = (Environment.TickCount - lastRecvTicks) < 10000;
+        bool flowing = IsReceiving;
         var st = new GUIStyle(GUI.skin.label) { fontSize = 22 };
         st.normal.textColor = flowing ? Color.white : new Color(1f, 1f, 1f, 0.5f);
         GUI.Label(new Rect(12, 112, 1100, 40),
