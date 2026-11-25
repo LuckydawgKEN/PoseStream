@@ -15,10 +15,27 @@ Run (from the `python` folder):
 """
 
 import os
+import re
 import sys
 import time
 import socket
 import json
+
+# ---- FAST PATH: list the cameras and exit ---------------------------------
+# The app calls this to fill its camera dropdown, so it has to answer in
+# milliseconds. It is handled HERE, before cv2 and mediapipe are imported,
+# because those cost seconds and none of it is needed just to read device
+# names. Output is one line of JSON on stdout, nothing else.
+if "--list-cameras" in sys.argv:
+    try:
+        from pygrabber.dshow_graph import FilterGraph
+        _names = FilterGraph().get_input_devices()
+    except Exception as _exc:          # pygrabber missing, or a COM failure
+        print(json.dumps({"error": str(_exc), "cameras": []}))
+        raise SystemExit(0)
+    print(json.dumps({"cameras": [{"n": i + 1, "name": nm}
+                                  for i, nm in enumerate(_names)]}))
+    raise SystemExit(0)
 
 import cv2
 import numpy as np
@@ -27,11 +44,55 @@ from mediapipe.tasks import python as mp_python
 from mediapipe.tasks.python import vision
 
 from one_euro import OneEuroFilter          # our jitter filter (same folder)
-from camera import open_camera              # asks which camera to use
+from camera import open_camera, FrameGrabber  # camera picker + threaded grab
 from subject_lock import SubjectLock        # keeps the skeleton on ONE person
+from preview_server import PreviewServer    # hands the view to the Unity app
 
 # ---- add src/ to import path so `from one_euro import ...` works anywhere ----
 # (kept simple: we run from the project, and src is the working import root)
+
+# --------------------------------------------------------------------------
+# COMMAND LINE
+# Parsed by SHAPE rather than by position, so every documented form works and
+# none is silently ignored:
+#     pose_sender.py 1 960x540 holistic
+#     pose_sender.py holistic 1 960x540     (same thing)
+#     pose_sender.py holistic               (no longer a ValueError crash)
+# "--parent <pid>" is consumed here too, so the PID can never be mistaken for
+# a camera number.
+# --------------------------------------------------------------------------
+_tokens, _skip_next = [], False
+for _a in sys.argv[1:]:
+    if _skip_next:
+        _skip_next = False
+        continue
+    if _a == "--parent":
+        _skip_next = True
+        continue
+    _tokens.append(_a)
+
+_FLAGS  = ("nowindow", "nopreview")
+_is_res = lambda t: re.fullmatch(r"\d+x\d+", t.lower()) is not None
+_known  = lambda t: (t.lower() in ("split", "holistic") or t.lower() in _FLAGS
+                     or _is_res(t) or t.isdigit())
+ARG_BACKEND = next((t.lower() for t in _tokens if t.lower() in ("split", "holistic")), None)
+ARG_RES     = next((t.lower() for t in _tokens if _is_res(t)), None)
+ARG_CAM     = next((int(t) for t in _tokens if t.isdigit()), None)
+ARG_FLAGS   = set(t.lower() for t in _tokens if t.lower() in _FLAGS)
+_unknown    = [t for t in _tokens if not _known(t)]
+if _unknown:
+    print("ignoring unrecognised argument(s): " + " ".join(_unknown))
+    print("usage: pose_sender.py [camera-number] [WIDTHxHEIGHT] [split|holistic]"
+          " [nowindow] [nopreview]")
+
+# nowindow : do not open the OpenCV window. The app shows these frames in half
+#            its own window, so a second fullscreen window is just confusing.
+#            NOTE: the ESC and L keys live on that window, so with nowindow the
+#            app owns the lifecycle (it kills us, and the --parent watchdog is
+#            the backstop).
+# nopreview: do not serve frames at all -- plain headless sender.
+SHOW_WINDOW   = "nowindow" not in ARG_FLAGS
+SERVE_PREVIEW = "nopreview" not in ARG_FLAGS
 
 # --------------------------------------------------------------------------
 # UDP pipe to Unity
@@ -43,7 +104,20 @@ sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 # Holistic model
 # --------------------------------------------------------------------------
 HERE  = os.path.dirname(os.path.abspath(__file__))
-MODEL = os.path.join(HERE, "..", "models", "holistic_landmarker.task")
+
+
+def res(*parts):
+    """Locate a bundled data file.
+
+    Running from source, data lives at  python/<parts>.
+    Frozen by PyInstaller, it is unpacked next to the exe under sys._MEIPASS.
+    Using this everywhere means the same code works both ways.
+    """
+    if getattr(sys, "frozen", False):
+        return os.path.join(sys._MEIPASS, *parts)
+    return os.path.join(HERE, "..", *parts)
+
+MODEL = res("models", "holistic_landmarker.task")
 if not os.path.exists(MODEL):
     raise SystemExit(f"Model not found: {MODEL}\nDownload holistic_landmarker.task into python/models/.")
 
@@ -62,7 +136,7 @@ landmarker = vision.HolisticLandmarker.create_from_options(options)
 # This model scans the WHOLE frame independently and fills those gaps. It only
 # runs on frames where Holistic is missing a hand, so normal FPS is unaffected.
 # --------------------------------------------------------------------------
-HAND_MODEL = os.path.join(HERE, "..", "models", "hand_landmarker.task")
+HAND_MODEL = res("models", "hand_landmarker.task")
 SWAP_HANDEDNESS = False    # set True if fallback hands appear on the wrong side
 hand_lm = None
 if os.path.exists(HAND_MODEL):
@@ -76,6 +150,83 @@ if os.path.exists(HAND_MODEL):
     print("Hand fallback: ON")
 else:
     print("Hand fallback: OFF (models/hand_landmarker.task not found yet)")
+
+# --------------------------------------------------------------------------
+# DETECTION BACKEND:  "split" (default, fast)  or  "holistic" (original)
+#
+# Holistic runs body + hands + a 468-point FACE mesh we never use, and its hand
+# sub-graphs are expensive: measured ~30 fps with no hands in frame but only
+# ~12 fps once both hands appear. Face detection cannot be disabled.
+#
+# "split" runs the cheap pose_landmarker_lite EVERY frame (body stays smooth,
+# which is what you actually see) and the standalone hand model only every
+# HAND_EVERY frames. Measured per-frame cost: PoseLite 13.7 ms, Hands 13.4 ms,
+# Holistic 17.5 ms (more with hands) -- so body-only runs much faster.
+#
+# Choose with a 3rd CLI arg:   pose_sender.py 1 960x540 holistic
+# --------------------------------------------------------------------------
+# Default "split": verified hand path, and measured ~2x faster at performing
+# distance (25.3 fps / 41 ms vs holistic 13.1 fps / 89 ms, same spot, same run).
+# Trade-off: holistic finds hands via the pose wrist, so it detects them
+# slightly better at distance. Switch back with:  pose_sender.py 1 holistic
+BACKEND = ARG_BACKEND or "split"
+
+HAND_EVERY = 3        # split mode: refresh hands every N frames; reuse in between
+
+pose_lm = None
+if BACKEND == "split":
+    POSE_MODEL = res("models", "pose_landmarker_lite.task")
+    if not os.path.exists(POSE_MODEL):
+        print("pose_landmarker_lite.task missing -> falling back to holistic")
+        BACKEND = "holistic"
+    else:
+        pose_lm = vision.PoseLandmarker.create_from_options(
+            vision.PoseLandmarkerOptions(
+                base_options=mp_python.BaseOptions(model_asset_path=POSE_MODEL),
+                running_mode=vision.RunningMode.VIDEO,
+                num_poses=1,
+                min_pose_detection_confidence=0.5))
+print(f"backend: {BACKEND}")
+
+
+class _Result:
+    """Mimics the HolisticLandmarker result so the rest of the loop is unchanged."""
+    __slots__ = ("pose_world_landmarks", "pose_landmarks",
+                 "left_hand_world_landmarks", "right_hand_world_landmarks",
+                 "left_hand_landmarks", "right_hand_landmarks")
+
+    def __init__(self):
+        for f in self.__slots__:
+            setattr(self, f, None)
+
+
+_hand_cache = {"lw": None, "li": None, "rw": None, "ri": None}
+
+
+def detect_split(mp_img, ts, loop_index):
+    """Body every frame (cheap model), hands every HAND_EVERY frames."""
+    r = _Result()
+    pres = pose_lm.detect_for_video(mp_img, ts)
+    r.pose_world_landmarks = pres.pose_world_landmarks
+    r.pose_landmarks = pres.pose_landmarks
+
+    if hand_lm is not None and loop_index % HAND_EVERY == 0:
+        hres = hand_lm.detect_for_video(mp_img, ts)
+        _hand_cache.update(lw=None, li=None, rw=None, ri=None)
+        for hw, hi, handed in zip(hres.hand_world_landmarks,
+                                  hres.hand_landmarks, hres.handedness):
+            is_left = (handed[0].category_name == "Left") != SWAP_HANDEDNESS
+            if is_left:
+                _hand_cache["lw"], _hand_cache["li"] = hw, hi
+            else:
+                _hand_cache["rw"], _hand_cache["ri"] = hw, hi
+
+    r.left_hand_world_landmarks = _hand_cache["lw"]
+    r.left_hand_landmarks = _hand_cache["li"]
+    r.right_hand_world_landmarks = _hand_cache["rw"]
+    r.right_hand_landmarks = _hand_cache["ri"]
+    return r
+
 
 # --------------------------------------------------------------------------
 # Drawing wiring (indices). Face 0..10 is skipped on purpose -> less clutter.
@@ -141,15 +292,64 @@ PROC_W, PROC_H = 960, 540      # capture/inference resolution. Higher = sharper 
 HAND_FALLBACK_EVERY = 3        # run the standalone hand model only every N frames
                                # (hold-last-pose covers the gaps). 1 = every frame.
 
-preferred = int(sys.argv[1]) if len(sys.argv) > 1 else None   # 1-based cam number; skips prompt
+preferred = ARG_CAM     # 1-based cam number; skips the prompt when supplied
+
+# ---- parent watchdog -------------------------------------------------------
+# When launched by the Unity app we are given its PID. If that process dies
+# (crash, Task Manager, force-kill) its OnApplicationQuit never runs, so nothing
+# stops us -- and an orphaned vision process keeps the webcam locked, which then
+# makes the NEXT launch fail. So we watch the parent and exit with it.
+PARENT_PID = None
+for _i, _a in enumerate(sys.argv):
+    if _a == "--parent" and _i + 1 < len(sys.argv):
+        try: PARENT_PID = int(sys.argv[_i + 1])
+        except ValueError: pass
+
+
+def _parent_alive():
+    if PARENT_PID is None:
+        return True
+    try:
+        import ctypes
+        h = ctypes.windll.kernel32.OpenProcess(0x1000, False, PARENT_PID)  # QUERY_LIMITED_INFORMATION
+        if not h:
+            return False
+        code = ctypes.c_ulong()
+        ctypes.windll.kernel32.GetExitCodeProcess(h, ctypes.byref(code))
+        ctypes.windll.kernel32.CloseHandle(h)
+        return code.value == 259          # STILL_ACTIVE
+    except Exception:
+        return True                       # never kill ourselves on a check failure
+
+
+# Optional 2nd arg overrides the capture resolution, e.g.  pose_sender.py 1 640x360
+# Lower = higher FPS (smoother) but weaker landmarks at distance. Measure the
+# trade-off with benchmark/benchmark.py rather than guessing.
+if ARG_RES:
+    _w, _h = ARG_RES.split("x")
+    PROC_W, PROC_H = int(_w), int(_h)
+print(f"capture {PROC_W}x{PROC_H}  hand-fallback every {HAND_FALLBACK_EVERY} frames")
 cap, CAM = open_camera(preferred, width=PROC_W, height=PROC_H)  # asks which camera
+# Grab frames on their own thread so camera wait and inference overlap.
+# Profiling: sequential = ~64 ms/frame (15 fps); overlapped = ~31 ms (30 fps).
+_raw_cap = cap
 if not cap.isOpened():
     raise SystemExit(f"Could not open the selected camera (OpenCV index {CAM}). Run list_cameras.py.")
+cap = FrameGrabber(_raw_cap)      # from here on, cap.read() returns the FRESHEST frame
 print(f"Streaming holistic pose -> {UDP_IP}:{UDP_PORT}.  ESC to quit.")
 
 WIN = "PoseStream - press ESC to quit"
-cv2.namedWindow(WIN, cv2.WINDOW_NORMAL)
-cv2.setWindowProperty(WIN, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_FULLSCREEN)
+if SHOW_WINDOW:
+    cv2.namedWindow(WIN, cv2.WINDOW_NORMAL)
+    cv2.setWindowProperty(WIN, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_FULLSCREEN)
+else:
+    print("nowindow: the app is showing the camera view instead")
+
+# The app connects to this and draws the frames beside the avatar. Serving is
+# a no-op until something connects, so this costs nothing when running alone.
+preview = PreviewServer() if SERVE_PREVIEW else None
+if preview is not None:
+    print(f"preview: serving frames on 127.0.0.1:{preview.port}")
 
 frame_ts = 0
 frame_count = 0
@@ -167,11 +367,17 @@ try:
         if not ok:
             break
         loop_i += 1
+        if PARENT_PID is not None and loop_i % 30 == 0 and not _parent_alive():
+            print("parent app exited - shutting down")
+            break
         frame = cv2.flip(frame, 1)
         rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
         mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
         frame_ts += 33
-        result = landmarker.detect_for_video(mp_image, frame_ts)
+        if BACKEND == "split":
+            result = detect_split(mp_image, frame_ts, loop_i)
+        else:
+            result = landmarker.detect_for_video(mp_image, frame_ts)
 
         now = time.perf_counter()                     # seconds, for the filter
         h, w = frame.shape[:2]
@@ -247,6 +453,8 @@ try:
             cv2.circle(frame, pts[R_WRIST], 8, (0,0,255), -1)  # right wrist = red
         else:
             f_pose.reset()
+            f_pose_px.reset()   # reset BOTH, or the drawn skeleton smears in
+                                # from wherever you left the frame
             cv2.putText(frame, "body not in frame - step back so head & shoulders show",
                         (12, h - 16), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 255), 2)
 
@@ -263,7 +471,7 @@ try:
         }
         # If Holistic missed a hand (wrist/arm out of frame), scan the whole
         # frame with the standalone hand model and fill the gap.
-        if (hand_lm is not None and loop_i % HAND_FALLBACK_EVERY == 0
+        if (BACKEND == "holistic" and hand_lm is not None and loop_i % HAND_FALLBACK_EVERY == 0
                 and (not hands["lhand"]["world"] or not hands["rhand"]["world"])):
             hres = hand_lm.detect_for_video(mp_image, frame_ts)
             for hw, hi, handed in zip(hres.hand_world_landmarks, hres.hand_landmarks, hres.handedness):
@@ -336,18 +544,25 @@ try:
         cv2.putText(frame, "L = re-lock onto me    ESC = quit", (12, 52),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.5, (200, 200, 200), 1)
 
-        cv2.imshow(WIN, frame)
-        key = cv2.waitKey(1) & 0xFF
-        if key == 27:                     # ESC
-            break
-        if key in (ord('l'), ord('L')):   # force re-lock onto whoever is in frame
-            if body_present or subject_ok is False:
-                _pl2 = flat(result.pose_landmarks) if result.pose_landmarks else None
-                if _pl2:
-                    lock.force_lock((_pl2[L_SH].x, _pl2[L_SH].y),
-                                    (_pl2[R_SH].x, _pl2[R_SH].y), now)
-                    print("subject lock: re-locked onto current person")
+        # Hand the annotated frame to the app (skeleton overlay included).
+        if preview is not None:
+            preview.send(frame)
+
+        if SHOW_WINDOW:
+            cv2.imshow(WIN, frame)
+            key = cv2.waitKey(1) & 0xFF
+            if key == 27:                     # ESC
+                break
+            if key in (ord('l'), ord('L')):   # re-lock onto whoever is in frame
+                if body_present or subject_ok is False:
+                    _pl2 = flat(result.pose_landmarks) if result.pose_landmarks else None
+                    if _pl2:
+                        lock.force_lock((_pl2[L_SH].x, _pl2[L_SH].y),
+                                        (_pl2[R_SH].x, _pl2[R_SH].y), now)
+                        print("subject lock: re-locked onto current person")
 finally:
+    if preview is not None:
+        preview.close()
     cap.release()
     cv2.destroyAllWindows()
     landmarker.close()

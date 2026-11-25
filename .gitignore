@@ -47,3 +47,12 @@ Research Papers*.zip
 # LibreOffice/Office lock files
 .~lock.*#
 ~$*
+
+# Unity standalone build output (125MB, regenerable)
+unity-project/Builds/
+Builds/
+
+# PyInstaller output for the vision exe (387MB dist + 48MB intermediates,
+# both fully regenerable from posestream-vision.spec)
+python/build/
+python/dist/

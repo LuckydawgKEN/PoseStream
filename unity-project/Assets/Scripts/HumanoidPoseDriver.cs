@@ -55,12 +55,23 @@ public class HumanoidPoseDriver : MonoBehaviour
     [Range(1f, 30f)] public float moveSmooth = 8f;
     [Tooltip("Flip if the avatar slides the wrong way left/right.")]
     public bool invertMoveX = false;
-    [Tooltip("Pose the avatar into a T-pose at Start so your T-pose calibration matches it")]
-    public bool forceTPoseOnStart = true;
     [Range(1f, 30f)] public float smooth = 18f;
     [Tooltip("Seconds after pressing C before it captures (time to get into T-pose)")]
     public float calibrateCountdown = 3f;
     float calibAt = 0f;
+
+    // ---- public surface so an external UI can show state and drive calibration ----
+    [Tooltip("Draw the built-in debug overlay. Turn OFF when AppUI is present, or you get two overlays.")]
+    public bool showBuiltInGUI = true;
+
+    /// <summary>Is pose data arriving right now?</summary>
+    public bool IsReceiving => (Environment.TickCount - lastRecvTicks) < 500;
+    /// <summary>Has a calibration been captured?</summary>
+    public bool IsCalibrated => calibrated;
+    /// <summary>Seconds left on the calibration countdown, or 0 if not counting.</summary>
+    public float CalibrateIn => calibAt > 0f ? Mathf.Max(0f, calibAt - Time.time) : 0f;
+    /// <summary>Start the calibration countdown (same as clicking the button).</summary>
+    public void RequestCalibration() { calibAt = Time.time + calibrateCountdown; }
 
     // ---- JSON shapes (match pose_sender payload) ----
     [Serializable] class LM  { public float x, y, z, v; }
@@ -83,7 +94,7 @@ public class HumanoidPoseDriver : MonoBehaviour
     static Vector3 V(Vec l) => new Vector3(l.x, -l.y, l.z);
 
     // A driven segment: a bone that should point along (pB - pA).
-    class Seg { public Transform bone; public int a, b; public Quaternion restRot; public Vector3 restDir; }
+    class Seg { public Transform bone; public int a, b; public Quaternion restRot; public Vector3 restDir; public bool restSet; }
     readonly List<Seg> armSegs   = new List<Seg>();
     readonly List<Seg> legSegs   = new List<Seg>();
     readonly List<Seg> lhandSegs = new List<Seg>();
@@ -142,9 +153,6 @@ public class HumanoidPoseDriver : MonoBehaviour
         }
         if (driveFingers) BuildFingers();
 
-        running = true;
-        thread = new Thread(Receive) { IsBackground = true };
-        thread.Start();
         Debug.Log($"HumanoidPoseDriver listening on {port}. Stand in T-pose facing the camera, press C to calibrate.");
     }
 
@@ -214,7 +222,12 @@ public class HumanoidPoseDriver : MonoBehaviour
     {
         Packet p; lock (gate) { p = latest; }
         bool flowing = (Environment.TickCount - lastRecvTicks) < 500;
-        if (!flowing || p == null || p.pose == null || p.pose.Length < 33) { calibAt = 0f; return; }
+        // Only a real LOSS OF DATA cancels a pending calibration. A packet with
+        // no body in it (the sender still sends one when just a hand is visible)
+        // only means "nothing to apply this frame" -- zeroing calibAt here killed
+        // the countdown whenever body gating flickered for a single frame.
+        if (!flowing) { calibAt = 0f; return; }
+        if (p == null || p.pose == null || p.pose.Length < 33) return;
 
         if (calibAt > 0f && Time.time >= calibAt) { Calibrate(p); calibAt = 0f; }
         if (!calibrated) return;
@@ -247,7 +260,12 @@ public class HumanoidPoseDriver : MonoBehaviour
             off.x = Mathf.Clamp(off.x, -maxOffsetX, maxOffsetX);
             off.y = Mathf.Clamp(off.y, -maxOffsetY, maxOffsetY);
             off.z = Mathf.Clamp(off.z, -maxOffsetZ, maxOffsetZ);
-            transform.position = Vector3.Lerp(transform.position, rootStartPos + off,
+            Vector3 rootTarget = rootStartPos + off;
+            // The ground lock below OWNS Y. Lerping Y here as well made the two
+            // pull against each other every frame, so the body settled on a blend
+            // of both targets and the planted foot never reached the floor.
+            if (groundLock && ankleRestSet) rootTarget.y = transform.position.y;
+            transform.position = Vector3.Lerp(transform.position, rootTarget,
                                               Time.deltaTime * moveSmooth);
         }
 
@@ -297,7 +315,23 @@ public class HumanoidPoseDriver : MonoBehaviour
     {
         if (hand == null || hand.Length < 21) return;
         foreach (var s in segs)
-            Apply(s.bone, s.restDir, (V(hand[s.b]) - V(hand[s.a])), s.restRot);
+        {
+            Vector3 dir = V(hand[s.b]) - V(hand[s.a]);
+            if (!s.restSet)
+            {
+                // Hands are usually NOT visible at calibration (they are found
+                // on only a small fraction of frames at full-body distance), so
+                // restRot stayed the ZERO quaternion -- not identity -- and the
+                // finger bones went NaN the moment a hand appeared. Capture this
+                // segment's rest pose the first time we actually see the hand.
+                if (dir.sqrMagnitude < 1e-8f) continue;
+                s.restRot = s.bone.rotation;
+                s.restDir = dir.normalized;
+                s.restSet = true;
+                continue;
+            }
+            Apply(s.bone, s.restDir, dir, s.restRot);
+        }
     }
 
     // rotate `bone` so its rest direction now points along `curDir`
@@ -317,6 +351,7 @@ public class HumanoidPoseDriver : MonoBehaviour
             if (src == null || src.Length <= Math.Max(s.a, s.b)) continue;
             s.restRot = s.bone.rotation;
             s.restDir = (V(src[s.b]) - V(src[s.a])).normalized;
+            s.restSet = true;
         }
         if (head != null)
         {
@@ -361,6 +396,7 @@ public class HumanoidPoseDriver : MonoBehaviour
 
     void OnGUI()
     {
+        if (!showBuiltInGUI) return;        // AppUI is drawing instead
         var st = new GUIStyle(GUI.skin.label) { fontSize = 22 };
         bool flowing = (Environment.TickCount - lastRecvTicks) < 500;
         if (!flowing)
@@ -380,7 +416,20 @@ public class HumanoidPoseDriver : MonoBehaviour
             msg = "Calibrated. Click Calibrate to redo.";
         GUI.Label(new Rect(12, 10, 1100, 40), msg, st);
         if (GUI.Button(new Rect(12, 55, 240, 46), "Calibrate (T-pose)"))
-            calibAt = Time.time + calibrateCountdown;
+            RequestCalibration();
+    }
+
+    // The receiver lives on OnEnable/OnDisable rather than Start/OnDisable:
+    // Unity does not re-run Start when a component or GameObject is re-enabled,
+    // so starting the thread in Start meant one disable killed reception for the
+    // rest of the Play session while the overlay wrongly blamed pose_sender.py.
+    // (OnEnable runs before Start on first activation; Receive only needs `port`.)
+    void OnEnable()
+    {
+        if (running) return;
+        running = true;
+        thread = new Thread(Receive) { IsBackground = true };
+        thread.Start();
     }
 
     void OnDisable()         { Stop(); }

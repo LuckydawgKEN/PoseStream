@@ -1,0 +1,681 @@
+using System.Collections.Generic;
+using UnityEngine;
+using UnityEngine.EventSystems;
+using UnityEngine.InputSystem;
+using UnityEngine.InputSystem.UI;
+using UnityEngine.UI;
+
+/// <summary>
+/// The application shell: a real start menu, a camera picker, a side-by-side
+/// live view, and a camera-unavailable screen. This is what makes PoseStream
+/// behave like a product rather than a scene someone pressed Play on.
+///
+/// WHY THE UI IS BUILT IN CODE
+///   It is genuine Unity UI (Canvas, Image, Text, Button, CanvasScaler), just
+///   constructed at runtime instead of authored in the scene. Nothing can be
+///   broken by rearranging the hierarchy, there are no prefabs or scene
+///   references to go missing, and it is one component to add. Convert it to an
+///   authored Canvas later if you want to tweak visuals in the Inspector.
+///
+/// WHY InputSystemUIInputModule AND NOT StandaloneInputModule
+///   This project is set to the new Input System only (activeInputHandler = 1).
+///   StandaloneInputModule compiles fine there and then silently never
+///   registers a click, so the buttons would look real and do nothing.
+///
+/// THE CAMERA ONLY OPENS ON "START"
+///   VisionLauncher no longer launches from Start(). The webcam light stays off
+///   while the menu is up.
+/// </summary>
+public class AppShell : MonoBehaviour
+{
+    [Header("Wiring (found automatically when left empty)")]
+    public HumanoidPoseDriver driver;
+    public VisionLauncher vision;
+    public CameraFeed feed;
+    public PoseRecorder recorder;      // Editor-only .anim export
+    public MotionRecorder motion;      // runtime BVH export - works in the build
+    public Camera sceneCamera;
+
+    [Header("Behaviour")]
+    [Tooltip("Seconds to wait for the first camera frame before showing the camera-unavailable screen.")]
+    [Range(5f, 60f)] public float startTimeout = 20f;
+    [Tooltip("Fraction of the window the camera view occupies on the left.")]
+    [Range(0.25f, 0.75f)] public float cameraSplit = 0.5f;
+
+    enum Phase { Menu, Starting, Live, Problem }
+    Phase phase = Phase.Menu;
+    float phaseSince;
+    int chosenCam = 1;
+    string problemTitle = "", problemBodyText = "";
+
+    // ---------------------------------------------------------------- palette
+    static readonly Color Bg       = new Color(0.047f, 0.059f, 0.082f, 1f);
+    static readonly Color Card     = new Color(0.086f, 0.106f, 0.149f, 1f);
+    static readonly Color Accent   = new Color(0.20f, 0.65f, 1.00f, 1f);
+    static readonly Color AccentHi = new Color(0.36f, 0.74f, 1.00f, 1f);
+    static readonly Color Subtle   = new Color(1f, 1f, 1f, 0.07f);
+    static readonly Color SubtleHi = new Color(1f, 1f, 1f, 0.14f);
+    static readonly Color Good     = new Color(0.30f, 0.85f, 0.45f, 1f);
+    static readonly Color Warn     = new Color(1.00f, 0.72f, 0.20f, 1f);
+    static readonly Color Bad      = new Color(1.00f, 0.42f, 0.42f, 1f);
+    static readonly Color Ink      = new Color(0.91f, 0.94f, 0.97f, 1f);
+    static readonly Color Muted    = new Color(0.60f, 0.66f, 0.74f, 1f);
+
+    Font font;
+    GameObject menuScreen, startingScreen, liveScreen, problemScreen;
+    RawImage camView;
+    AspectRatioFitter camFit;
+    Text camPickStatus, startingBody, liveStatus, liveStats, problemHead, problemBody, recordLabel, savedText;
+    Image statusDot;
+    Button calibrateBtn, recordBtn;
+    Text calibrateLabel;
+    RectTransform camRow;
+    readonly List<GameObject> camButtons = new List<GameObject>();
+    bool camListShown;
+
+    // ------------------------------------------------------------------ setup
+    void Awake()
+    {
+        if (driver == null)   driver   = Object.FindFirstObjectByType<HumanoidPoseDriver>();
+        if (vision == null)   vision   = Object.FindFirstObjectByType<VisionLauncher>();
+        if (feed == null)     feed     = Object.FindFirstObjectByType<CameraFeed>();
+        if (recorder == null) recorder = Object.FindFirstObjectByType<PoseRecorder>();
+        if (motion == null) motion = Object.FindFirstObjectByType<MotionRecorder>();
+        if (sceneCamera == null) sceneCamera = Camera.main;
+
+        // We own the presentation now: silence the older debug overlays so they
+        // cannot draw on top of this one.
+        if (driver != null) driver.showBuiltInGUI = false;
+        if (recorder != null) recorder.showButton = false;
+        var legacy = Object.FindFirstObjectByType<AppUI>();
+        if (legacy != null) legacy.enabled = false;
+
+        font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+        EnsureEventSystem();
+        BuildUI();
+        GoTo(Phase.Menu);
+        if (vision != null) vision.BeginListCameras();
+    }
+
+    static void EnsureEventSystem()
+    {
+        if (Object.FindFirstObjectByType<EventSystem>() != null) return;
+        var go = new GameObject("EventSystem");
+        go.AddComponent<EventSystem>();
+        // New Input System: this module, not StandaloneInputModule.
+        go.AddComponent<InputSystemUIInputModule>();
+    }
+
+    // ------------------------------------------------------------- UI helpers
+    static RectTransform RT(GameObject go) { return (RectTransform)go.transform; }
+
+    GameObject Node(string name, Transform parent)
+    {
+        var go = new GameObject(name, typeof(RectTransform));
+        go.transform.SetParent(parent, false);
+        return go;
+    }
+
+    static void Fill(GameObject go, float l = 0, float b = 0, float r = 0, float t = 0)
+    {
+        var rt = RT(go);
+        rt.anchorMin = Vector2.zero; rt.anchorMax = Vector2.one;
+        rt.offsetMin = new Vector2(l, b); rt.offsetMax = new Vector2(-r, -t);
+    }
+
+    static void Place(GameObject go, Vector2 anchor, Vector2 pivot, Vector2 pos, Vector2 size)
+    {
+        var rt = RT(go);
+        rt.anchorMin = rt.anchorMax = anchor;
+        rt.pivot = pivot;
+        rt.anchoredPosition = pos;
+        rt.sizeDelta = size;
+    }
+
+    Image Panel(string name, Transform parent, Color c)
+    {
+        var img = Node(name, parent).AddComponent<Image>();
+        img.color = c;
+        return img;
+    }
+
+    Text Label(string name, Transform parent, string text, int size, Color c,
+               TextAnchor align = TextAnchor.UpperLeft, FontStyle style = FontStyle.Normal)
+    {
+        var t = Node(name, parent).AddComponent<Text>();
+        t.font = font; t.text = text; t.fontSize = size; t.color = c;
+        t.alignment = align; t.fontStyle = style;
+        t.horizontalOverflow = HorizontalWrapMode.Wrap;
+        t.verticalOverflow = VerticalWrapMode.Overflow;
+        t.supportRichText = false;
+        return t;
+    }
+
+    Button Btn(string name, Transform parent, string text, Color face, Color faceHi,
+               Color ink, int size, UnityEngine.Events.UnityAction onClick, out Text label)
+    {
+        var img = Panel(name, parent, face);
+        var b = img.gameObject.AddComponent<Button>();
+        b.targetGraphic = img;
+        // Hover is handled by HoverTint (it swaps the image colour outright),
+        // because tinting through a ColorBlock looks wrong when the primary and
+        // secondary buttons start from colours this different. The ColorBlock is
+        // left neutral and only carries pressed and disabled.
+        var cb = b.colors;
+        cb.normalColor = Color.white;
+        cb.highlightedColor = Color.white;
+        cb.selectedColor = Color.white;
+        cb.pressedColor = new Color(0.82f, 0.82f, 0.82f, 1f);
+        cb.disabledColor = new Color(1f, 1f, 1f, 0.35f);
+        b.colors = cb;
+        var hov = img.gameObject.AddComponent<HoverTint>();
+        hov.Init(img, face, faceHi);
+        b.onClick.AddListener(onClick);
+
+        label = Label("Label", img.transform, text, size, ink, TextAnchor.MiddleCenter, FontStyle.Bold);
+        Fill(label.gameObject, 10, 0, 10, 0);
+        return b;
+    }
+
+    // ----------------------------------------------------------------- build
+    void BuildUI()
+    {
+        var canvasGO = new GameObject("AppCanvas", typeof(RectTransform));
+        canvasGO.transform.SetParent(transform, false);
+        var canvas = canvasGO.AddComponent<Canvas>();
+        canvas.renderMode = RenderMode.ScreenSpaceOverlay;
+        canvas.sortingOrder = 100;
+        var scaler = canvasGO.AddComponent<CanvasScaler>();
+        scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
+        scaler.referenceResolution = new Vector2(1920, 1080);
+        scaler.screenMatchMode = CanvasScaler.ScreenMatchMode.MatchWidthOrHeight;
+        scaler.matchWidthOrHeight = 0.5f;
+        canvasGO.AddComponent<GraphicRaycaster>();
+
+        BuildMenu(canvasGO.transform);
+        BuildStarting(canvasGO.transform);
+        BuildLive(canvasGO.transform);
+        BuildProblem(canvasGO.transform);
+    }
+
+    void BuildMenu(Transform root)
+    {
+        menuScreen = Panel("Menu", root, Bg).gameObject;
+        Fill(menuScreen);
+
+        var card = Panel("Card", menuScreen.transform, Card);
+        Place(card.gameObject, new Vector2(.5f, .5f), new Vector2(.5f, .5f), Vector2.zero, new Vector2(680, 620));
+
+        var title = Label("Title", card.transform, "PoseStream", 64, Ink, TextAnchor.UpperCenter, FontStyle.Bold);
+        Place(title.gameObject, new Vector2(.5f, 1f), new Vector2(.5f, 1f), new Vector2(0, -46), new Vector2(620, 76));
+
+        var sub = Label("Sub", card.transform, "Markerless motion capture", 22, Muted, TextAnchor.UpperCenter);
+        Place(sub.gameObject, new Vector2(.5f, 1f), new Vector2(.5f, 1f), new Vector2(0, -122), new Vector2(620, 30));
+
+        var pick = Label("Pick", card.transform, "CHOOSE A CAMERA", 16, Muted, TextAnchor.UpperLeft, FontStyle.Bold);
+        Place(pick.gameObject, new Vector2(0, 1f), new Vector2(0, 1f), new Vector2(48, -180), new Vector2(400, 22));
+
+        var rowGO = Node("CamRow", card.transform);
+        Place(rowGO, new Vector2(0, 1f), new Vector2(0, 1f), new Vector2(48, -210), new Vector2(584, 180));
+        camRow = RT(rowGO);
+
+        camPickStatus = Label("CamStatus", card.transform, "Looking for cameras...", 18, Muted);
+        Place(camPickStatus.gameObject, new Vector2(0, 1f), new Vector2(0, 1f), new Vector2(48, -214), new Vector2(584, 60));
+
+        Text ignore;
+        var start = Btn("Start", card.transform, "Start", Accent, AccentHi, Color.white, 30, OnStart, out ignore);
+        Place(start.gameObject, new Vector2(.5f, 0f), new Vector2(.5f, 0f), new Vector2(0, 132), new Vector2(584, 72));
+
+        var quit = Btn("Quit", card.transform, "Quit", Subtle, SubtleHi, Ink, 22, OnQuit, out ignore);
+        Place(quit.gameObject, new Vector2(.5f, 0f), new Vector2(.5f, 0f), new Vector2(0, 54), new Vector2(584, 58));
+
+        var foot = Label("Foot", menuScreen.transform,
+            "The camera is not opened until you press Start.", 17, Muted, TextAnchor.LowerCenter);
+        Place(foot.gameObject, new Vector2(.5f, 0f), new Vector2(.5f, 0f), new Vector2(0, 28), new Vector2(900, 26));
+    }
+
+    void BuildStarting(Transform root)
+    {
+        startingScreen = Panel("Starting", root, Bg).gameObject;
+        Fill(startingScreen);
+
+        var t = Label("Title", startingScreen.transform, "Starting camera", 48, Ink, TextAnchor.LowerCenter, FontStyle.Bold);
+        Place(t.gameObject, new Vector2(.5f, .5f), new Vector2(.5f, 0f), new Vector2(0, 30), new Vector2(900, 60));
+
+        startingBody = Label("Body", startingScreen.transform, "", 20, Muted, TextAnchor.UpperCenter);
+        Place(startingBody.gameObject, new Vector2(.5f, .5f), new Vector2(.5f, 1f), new Vector2(0, -10), new Vector2(820, 120));
+
+        Text ignore;
+        var cancel = Btn("Cancel", startingScreen.transform, "Cancel", Subtle, SubtleHi, Ink, 22, OnStop, out ignore);
+        Place(cancel.gameObject, new Vector2(.5f, .5f), new Vector2(.5f, 1f), new Vector2(0, -150), new Vector2(300, 56));
+    }
+
+    void BuildLive(Transform root)
+    {
+        // Transparent: the 3D avatar renders through the right-hand side.
+        liveScreen = Node("Live", root);
+        Fill(liveScreen);
+
+        // ---- left: the camera view, letterboxed so it is never stretched ----
+        var left = Panel("CamSide", liveScreen.transform, new Color(0.02f, 0.03f, 0.04f, 1f));
+        var lrt = RT(left.gameObject);
+        lrt.anchorMin = new Vector2(0, 0);
+        lrt.anchorMax = new Vector2(cameraSplit, 1);
+        lrt.offsetMin = Vector2.zero; lrt.offsetMax = Vector2.zero;
+
+        var viewGO = Node("CamView", left.transform);
+        Fill(viewGO, 12, 12, 12, 12);
+        camView = viewGO.AddComponent<RawImage>();
+        camView.color = Color.white;
+        camFit = viewGO.AddComponent<AspectRatioFitter>();
+        camFit.aspectMode = AspectRatioFitter.AspectMode.FitInParent;
+        camFit.aspectRatio = 16f / 9f;
+
+        var tag = Label("Tag", left.transform, "CAMERA  -  what the tracker sees", 16, Muted, TextAnchor.UpperLeft, FontStyle.Bold);
+        Place(tag.gameObject, new Vector2(0, 1f), new Vector2(0, 1f), new Vector2(20, -16), new Vector2(520, 22));
+
+        // ---- right: the HUD over the avatar ----
+        var hud = Panel("Hud", liveScreen.transform, new Color(Card.r, Card.g, Card.b, 0.92f));
+        Place(hud.gameObject, new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(-28, -28), new Vector2(420, 392));
+
+        statusDot = Panel("Dot", hud.transform, Bad);
+        Place(statusDot.gameObject, new Vector2(0, 1f), new Vector2(0, 1f), new Vector2(26, -30), new Vector2(14, 14));
+
+        liveStatus = Label("Status", hud.transform, "", 24, Ink, TextAnchor.UpperLeft, FontStyle.Bold);
+        Place(liveStatus.gameObject, new Vector2(0, 1f), new Vector2(0, 1f), new Vector2(50, -22), new Vector2(350, 32));
+
+        liveStats = Label("Stats", hud.transform, "", 17, Muted);
+        Place(liveStats.gameObject, new Vector2(0, 1f), new Vector2(0, 1f), new Vector2(26, -62), new Vector2(370, 60));
+
+        calibrateBtn = Btn("Calibrate", hud.transform, "Calibrate", Accent, AccentHi, Color.white, 26,
+                           OnCalibrate, out calibrateLabel);
+        Place(calibrateBtn.gameObject, new Vector2(.5f, 1f), new Vector2(.5f, 1f), new Vector2(0, -132), new Vector2(368, 64));
+
+        recordBtn = Btn("Record", hud.transform, "Record take", Subtle, SubtleHi, Ink, 20, OnRecord, out recordLabel);
+        Place(recordBtn.gameObject, new Vector2(.5f, 1f), new Vector2(.5f, 1f), new Vector2(0, -204), new Vector2(368, 52));
+
+        Text ignore;
+        var stop = Btn("Stop", hud.transform, "Stop and close camera", Subtle, SubtleHi, Muted, 18, OnStop, out ignore);
+        Place(stop.gameObject, new Vector2(.5f, 1f), new Vector2(.5f, 1f), new Vector2(0, -260), new Vector2(368, 46));
+
+        savedText = Label("Saved", hud.transform, "", 15, Good);
+        Place(savedText.gameObject, new Vector2(0, 1f), new Vector2(0, 1f), new Vector2(26, -314), new Vector2(370, 70));
+    }
+
+    void BuildProblem(Transform root)
+    {
+        problemScreen = Panel("Problem", root, Bg).gameObject;
+        Fill(problemScreen);
+
+        var card = Panel("Card", problemScreen.transform, Card);
+        Place(card.gameObject, new Vector2(.5f, .5f), new Vector2(.5f, .5f), Vector2.zero, new Vector2(900, 620));
+
+        problemHead = Label("Head", card.transform, "Camera unavailable", 44, Bad, TextAnchor.UpperLeft, FontStyle.Bold);
+        Place(problemHead.gameObject, new Vector2(0, 1f), new Vector2(0, 1f), new Vector2(48, -40), new Vector2(800, 56));
+
+        problemBody = Label("Body", card.transform, "", 19, Ink);
+        Place(problemBody.gameObject, new Vector2(0, 1f), new Vector2(0, 1f), new Vector2(48, -110), new Vector2(804, 330));
+
+        Text ignore;
+        var settings = Btn("Settings", card.transform, "Open Windows camera settings", Accent, AccentHi, Color.white, 22,
+                           OnOpenCameraSettings, out ignore);
+        Place(settings.gameObject, new Vector2(.5f, 0f), new Vector2(.5f, 0f), new Vector2(0, 136), new Vector2(804, 64));
+
+        var retry = Btn("Retry", card.transform, "Try again", Subtle, SubtleHi, Ink, 20, OnStart, out ignore);
+        Place(retry.gameObject, new Vector2(0, 0f), new Vector2(0, 0f), new Vector2(48, 62), new Vector2(394, 56));
+
+        var back = Btn("Back", card.transform, "Back to menu", Subtle, SubtleHi, Ink, 20, OnBackToMenu, out ignore);
+        Place(back.gameObject, new Vector2(1f, 0f), new Vector2(1f, 0f), new Vector2(-48, 62), new Vector2(394, 56));
+    }
+
+    // ------------------------------------------------------------ camera list
+    void ShowCameraList()
+    {
+        foreach (var go in camButtons) Destroy(go);
+        camButtons.Clear();
+
+        var names = (vision != null && vision.CameraList != null)
+                    ? vision.CameraList : new List<string>();
+
+        if (names.Count == 0)
+        {
+            camPickStatus.gameObject.SetActive(true);
+            camPickStatus.text = (vision != null && !string.IsNullOrEmpty(vision.CameraListError))
+                ? vision.CameraListError
+                : "No cameras found. Plug one in, or start Iriun on your phone, then press Start to retry.";
+            camPickStatus.color = Warn;
+            return;
+        }
+
+        camPickStatus.gameObject.SetActive(false);
+        chosenCam = Mathf.Clamp(chosenCam, 1, names.Count);
+
+        for (int i = 0; i < names.Count && i < 4; i++)
+        {
+            int n = i + 1;
+            Text lbl;
+            var b = Btn("Cam" + n, camRow, names[i], Subtle, SubtleHi, Ink, 22,
+                        delegate { chosenCam = n; PaintCameraButtons(); }, out lbl);
+            lbl.alignment = TextAnchor.MiddleLeft;
+            Fill(lbl.gameObject, 22, 0, 12, 0);
+            Place(b.gameObject, new Vector2(0, 1f), new Vector2(0, 1f), new Vector2(0, -i * 58), new Vector2(584, 50));
+            camButtons.Add(b.gameObject);
+        }
+        PaintCameraButtons();
+    }
+
+    void PaintCameraButtons()
+    {
+        for (int i = 0; i < camButtons.Count; i++)
+        {
+            bool on = (i + 1) == chosenCam;
+            var img = camButtons[i].GetComponent<Image>();
+            var hov = camButtons[i].GetComponent<HoverTint>();
+            if (hov != null) hov.Init(img, on ? Accent : Subtle, on ? AccentHi : SubtleHi);
+            img.color = on ? Accent : Subtle;
+            var txt = camButtons[i].GetComponentInChildren<Text>();
+            if (txt != null) txt.color = on ? Color.white : Ink;
+        }
+    }
+
+    // ---------------------------------------------------------------- actions
+    void OnStart()
+    {
+        if (vision == null) { Problem("Nothing to start", "VisionLauncher is missing from the scene."); return; }
+
+        // The list may never have loaded (no cameras, or we could not ask).
+        // Starting anyway on camera 1 is better than refusing to try.
+        if (!vision.StartVision(chosenCam))
+        {
+            Problem("Vision program not found",
+                    (string.IsNullOrEmpty(vision.LaunchError) ? "Could not start it." : vision.LaunchError)
+                    + "\n\nIn a build, 'vision\\posestream-vision.exe' must sit next to the app.");
+            return;
+        }
+        GoTo(Phase.Starting);
+    }
+
+    void OnStop()
+    {
+        if (vision != null) vision.StopVision();
+        GoTo(Phase.Menu);
+        if (vision != null) vision.BeginListCameras();     // re-scan on the way back
+    }
+
+    void OnBackToMenu()
+    {
+        if (vision != null) { vision.StopVision(); vision.BeginListCameras(); }
+        GoTo(Phase.Menu);
+    }
+
+    void OnCalibrate() { if (driver != null) driver.RequestCalibration(); }
+
+    void OnRecord()
+    {
+        // MotionRecorder, not PoseRecorder: this has to work in the shipped app,
+        // and PoseRecorder's GameObjectRecorder only exists in the Editor.
+        if (motion == null) { savedNote = "No recorder in the scene."; savedNoteAt = Time.unscaledTime; return; }
+
+        if (motion.IsRecording)
+        {
+            bool ok = motion.StopAndSave();
+            savedNote = ok
+                ? "Saved  " + System.IO.Path.GetFileName(motion.LastSavePath)
+                  + "\nin " + System.IO.Path.GetDirectoryName(motion.LastSavePath)
+                : "Not saved: " + (motion.LastError ?? "unknown error");
+        }
+        else
+        {
+            bool ok = motion.StartRecording();
+            savedNote = ok ? "" : "Cannot record: " + (motion.LastError ?? "unknown error");
+        }
+        savedNoteAt = Time.unscaledTime;
+    }
+
+    string savedNote = "";
+    float savedNoteAt = -999f;
+
+    void OnQuit()
+    {
+        if (vision != null) vision.StopVision();
+        Application.Quit();
+    }
+
+    void OnOpenCameraSettings()
+    {
+        // Deep-links straight to Settings > Privacy & security > Camera. A Win32
+        // app gets no permission prompt of its own, so pointing at the one
+        // global switch is the only thing that actually helps the user.
+        Application.OpenURL("ms-settings:privacy-webcam");
+    }
+
+    // ----------------------------------------------------------------- phases
+    void GoTo(Phase p)
+    {
+        phase = p;
+        phaseSince = Time.unscaledTime;
+
+        if (menuScreen != null)     menuScreen.SetActive(p == Phase.Menu);
+        if (startingScreen != null) startingScreen.SetActive(p == Phase.Starting);
+        if (liveScreen != null)     liveScreen.SetActive(p == Phase.Live);
+        if (problemScreen != null)  problemScreen.SetActive(p == Phase.Problem);
+
+        // Only the live view splits the window; every other screen is full.
+        if (sceneCamera != null)
+            sceneCamera.rect = (p == Phase.Live)
+                ? new Rect(cameraSplit, 0f, 1f - cameraSplit, 1f)
+                : new Rect(0f, 0f, 1f, 1f);
+
+        if (p == Phase.Menu) camListShown = false;
+    }
+
+    void Problem(string head, string body)
+    {
+        problemTitle = head;
+        problemBodyText = body;
+        if (vision != null) vision.StopVision();
+        GoTo(Phase.Problem);
+    }
+
+    string WhyNoCamera()
+    {
+        var sb = new System.Text.StringBuilder();
+        sb.AppendLine("The camera did not start. On Windows a desktop app gets no");
+        sb.AppendLine("permission popup -- there is one global switch instead, so the");
+        sb.AppendLine("usual causes are:");
+        sb.AppendLine();
+        sb.AppendLine("  1.  Camera access is off for desktop apps.");
+        sb.AppendLine("      Settings > Privacy & security > Camera >");
+        sb.AppendLine("      \"Let desktop apps access your camera\".");
+        sb.AppendLine();
+        sb.AppendLine("  2.  Another app already has the camera (Teams, Zoom, Meet,");
+        sb.AppendLine("      the Camera app). Close it and try again.");
+        sb.AppendLine();
+        sb.AppendLine("  3.  Using your phone? Iriun has to be running and connected");
+        sb.AppendLine("      on the phone before you press Start.");
+
+        string tail = (vision != null) ? vision.LastOutput : null;
+        if (!string.IsNullOrEmpty(tail))
+        {
+            var lines = tail.TrimEnd().Split('\n');
+            int take = Mathf.Min(3, lines.Length);
+            sb.AppendLine();
+            sb.AppendLine("It reported:");
+            for (int i = lines.Length - take; i < lines.Length; i++)
+                sb.AppendLine("  " + lines[i].Trim());
+        }
+        return sb.ToString();
+    }
+
+    // ----------------------------------------------------------------- update
+    void Update()
+    {
+        // Esc: leave the live view, or quit from the menu.
+        var kb = Keyboard.current;
+        if (kb != null && kb.escapeKey.wasPressedThisFrame)
+        {
+            if (phase == Phase.Live || phase == Phase.Starting) OnStop();
+            else if (phase == Phase.Problem) OnBackToMenu();
+            else OnQuit();
+        }
+
+        switch (phase)
+        {
+            case Phase.Menu:
+                if (!camListShown && vision != null && vision.CameraListReady)
+                {
+                    camListShown = true;
+                    ShowCameraList();
+                }
+                break;
+
+            case Phase.Starting:
+                UpdateStarting();
+                break;
+
+            case Phase.Live:
+                UpdateLive();
+                break;
+
+            case Phase.Problem:
+                if (problemHead != null) problemHead.text = problemTitle;
+                if (problemBody != null) problemBody.text = problemBodyText;
+                break;
+        }
+    }
+
+    void UpdateStarting()
+    {
+        float waited = Time.unscaledTime - phaseSince;
+        bool frames = feed != null && feed.Connected;
+        bool pose = driver != null && driver.IsReceiving;
+
+        if (frames || pose) { GoTo(Phase.Live); return; }
+
+        // Died on its own: almost always the camera it could not open.
+        if (vision != null && !vision.ManualInEditor && vision.ExitCode != null && waited > 1.5f)
+        {
+            Problem("Camera unavailable", WhyNoCamera());
+            return;
+        }
+
+        if (waited > startTimeout)
+        {
+            Problem("Camera did not respond", WhyNoCamera());
+            return;
+        }
+
+        if (startingBody != null)
+        {
+            string extra = (vision != null && vision.ManualInEditor)
+                ? "\n\nEditor: launchInEditor is off, so run pose_sender.py yourself."
+                : "";
+            startingBody.text = "Opening the camera and loading the tracking model."
+                              + "\nThe first start takes a few seconds."
+                              + "\n\n" + waited.ToString("0") + "s" + extra;
+        }
+    }
+
+    void UpdateLive()
+    {
+        // Lost the vision process while live.
+        if (vision != null && !vision.ManualInEditor && vision.ExitCode != null)
+        {
+            Problem("Camera stopped", WhyNoCamera());
+            return;
+        }
+
+        if (camView != null && feed != null && feed.Texture != null)
+        {
+            if (camView.texture != feed.Texture) camView.texture = feed.Texture;
+            if (camFit != null && feed.Texture.height > 0)
+                camFit.aspectRatio = (float)feed.Texture.width / feed.Texture.height;
+        }
+
+        bool recv = driver != null && driver.IsReceiving;
+        float cd = driver != null ? driver.CalibrateIn : 0f;
+        bool cal = driver != null && driver.IsCalibrated;
+
+        string status; Color col;
+        if (!recv) { status = "Waiting for you"; col = Warn; }
+        else if (cd > 0f) { status = "Hold still - " + Mathf.CeilToInt(cd); col = Warn; }
+        else if (!cal) { status = "Ready - press Calibrate"; col = Warn; }
+        else { status = "Tracking you"; col = Good; }
+
+        if (liveStatus != null) { liveStatus.text = status; liveStatus.color = col; }
+        if (statusDot != null) statusDot.color = col;
+
+        if (liveStats != null)
+        {
+            string parts = "";
+            if (driver != null)
+                parts = (driver.driveArms ? "arms " : "") + (driver.driveLegs ? "legs " : "")
+                      + (driver.driveHeadSpine ? "spine " : "") + (driver.driveFingers ? "fingers " : "")
+                      + (driver.driveRoot ? "movement" : "");
+            liveStats.text = (feed != null ? feed.Fps.ToString("0") + " fps from the camera\n" : "")
+                           + "Driving: " + (parts.Trim().Length == 0 ? "nothing" : parts.Trim());
+        }
+
+        if (calibrateBtn != null)
+        {
+            calibrateBtn.interactable = recv && cd <= 0f;
+            if (calibrateLabel != null) calibrateLabel.text = cal ? "Re-calibrate" : "Calibrate";
+        }
+
+        // Record is available in the BUILD too now, not just the Editor.
+        bool rec = motion != null && motion.IsRecording;
+        if (recordLabel != null)
+            recordLabel.text = rec
+                ? "Stop and save  (" + motion.RecordedSeconds.ToString("0.0") + "s)"
+                : "Record take";
+        if (recordBtn != null)
+        {
+            var img = recordBtn.GetComponent<Image>();
+            var hov = recordBtn.GetComponent<HoverTint>();
+            var face = rec ? Bad : Subtle;
+            var faceHi = rec ? new Color(1f, 0.55f, 0.55f, 1f) : SubtleHi;
+            if (hov != null) hov.Init(img, face, faceHi);
+            if (img != null) img.color = face;
+            recordBtn.interactable = motion != null;
+        }
+
+        if (savedText != null)
+        {
+            // Keep the path up long enough to actually read, then clear it.
+            if (rec) savedText.text = "Recording " + motion.FrameCount + " frames...";
+            else if (Time.unscaledTime - savedNoteAt < 12f) savedText.text = savedNote;
+            else savedText.text = "";
+            savedText.color = savedNote.StartsWith("Saved") || rec ? Good : Warn;
+        }
+    }
+
+    void OnDisable()
+    {
+        // Never leave the game camera stuck on half the window.
+        if (sceneCamera != null) sceneCamera.rect = new Rect(0f, 0f, 1f, 1f);
+    }
+}
+
+/// <summary>Swaps an Image's colour on hover. Clearer than a ColorBlock tint
+/// when the primary and secondary buttons start from very different colours.</summary>
+public class HoverTint : MonoBehaviour,
+    UnityEngine.EventSystems.IPointerEnterHandler, UnityEngine.EventSystems.IPointerExitHandler
+{
+    Image img; Color normal, hover;
+
+    public void Init(Image image, Color normalColor, Color hoverColor)
+    {
+        img = image; normal = normalColor; hover = hoverColor;
+        if (img != null) img.color = normal;
+    }
+
+    public void OnPointerEnter(UnityEngine.EventSystems.PointerEventData e)
+    {
+        if (img != null) img.color = hover;
+    }
+
+    public void OnPointerExit(UnityEngine.EventSystems.PointerEventData e)
+    {
+        if (img != null) img.color = normal;
+    }
+}
