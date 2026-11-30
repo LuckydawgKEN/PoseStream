@@ -67,8 +67,8 @@ public class AppShell : MonoBehaviour
     AspectRatioFitter camFit;
     Text camPickStatus, startingBody, liveStatus, liveStats, problemHead, problemBody, recordLabel, savedText;
     Image statusDot;
-    Button calibrateBtn, recordBtn;
-    Text calibrateLabel;
+    Button calibrateBtn, recordBtn, menuPreviewBtn, livePreviewBtn;
+    Text calibrateLabel, menuPreviewLabel, livePreviewLabel, avatarCaption;
     RectTransform camRow;
     readonly List<GameObject> camButtons = new List<GameObject>();
     bool camListShown;
@@ -200,11 +200,21 @@ public class AppShell : MonoBehaviour
 
     void BuildMenu(Transform root)
     {
-        menuScreen = Panel("Menu", root, Bg).gameObject;
+        // The menu is NOT an opaque full-screen panel any more. It uses the same
+        // split as the live view: menu on the left, the 3D view on the right --
+        // so the avatar is visible the moment the app opens, with the camera
+        // still off, and a recorded take can be previewed right here.
+        menuScreen = Node("Menu", root);
         Fill(menuScreen);
 
+        var side = Panel("Side", menuScreen.transform, Bg);
+        var srt = RT(side.gameObject);
+        srt.anchorMin = new Vector2(0f, 0f);
+        srt.anchorMax = new Vector2(cameraSplit, 1f);
+        srt.offsetMin = Vector2.zero; srt.offsetMax = Vector2.zero;
+
         var card = Panel("Card", menuScreen.transform, Card);
-        Place(card.gameObject, new Vector2(.5f, .5f), new Vector2(.5f, .5f), Vector2.zero, new Vector2(680, 620));
+        Place(card.gameObject, new Vector2(cameraSplit * 0.5f, .5f), new Vector2(.5f, .5f), Vector2.zero, new Vector2(680, 740));
 
         var title = Label("Title", card.transform, "PoseStream", 64, Ink, TextAnchor.UpperCenter, FontStyle.Bold);
         Place(title.gameObject, new Vector2(.5f, 1f), new Vector2(.5f, 1f), new Vector2(0, -46), new Vector2(620, 76));
@@ -224,14 +234,23 @@ public class AppShell : MonoBehaviour
 
         Text ignore;
         var start = Btn("Start", card.transform, "Start", Accent, AccentHi, Color.white, 30, OnStart, out ignore);
-        Place(start.gameObject, new Vector2(.5f, 0f), new Vector2(.5f, 0f), new Vector2(0, 132), new Vector2(584, 72));
+        Place(start.gameObject, new Vector2(.5f, 0f), new Vector2(.5f, 0f), new Vector2(0, 214), new Vector2(584, 72));
+
+        menuPreviewBtn = Btn("Preview", card.transform, "Preview last take", Subtle, SubtleHi, Ink, 22,
+                             OnPreview, out menuPreviewLabel);
+        Place(menuPreviewBtn.gameObject, new Vector2(.5f, 0f), new Vector2(.5f, 0f), new Vector2(0, 140), new Vector2(584, 58));
 
         var quit = Btn("Quit", card.transform, "Quit", Subtle, SubtleHi, Ink, 22, OnQuit, out ignore);
-        Place(quit.gameObject, new Vector2(.5f, 0f), new Vector2(.5f, 0f), new Vector2(0, 54), new Vector2(584, 58));
+        Place(quit.gameObject, new Vector2(.5f, 0f), new Vector2(.5f, 0f), new Vector2(0, 66), new Vector2(584, 58));
 
         var foot = Label("Foot", menuScreen.transform,
             "The camera is not opened until you press Start.", 17, Muted, TextAnchor.LowerCenter);
-        Place(foot.gameObject, new Vector2(.5f, 0f), new Vector2(.5f, 0f), new Vector2(0, 28), new Vector2(900, 26));
+        Place(foot.gameObject, new Vector2(cameraSplit * 0.5f, 0f), new Vector2(.5f, 0f), new Vector2(0, 28), new Vector2(900, 26));
+
+        // Caption under the avatar on the right-hand side.
+        avatarCaption = Label("AvatarCaption", menuScreen.transform, "", 20, Muted, TextAnchor.LowerCenter);
+        Place(avatarCaption.gameObject, new Vector2((1f + cameraSplit) * 0.5f, 0f), new Vector2(.5f, 0f),
+              new Vector2(0, 28), new Vector2(820, 30));
     }
 
     void BuildStarting(Transform root)
@@ -276,7 +295,7 @@ public class AppShell : MonoBehaviour
 
         // ---- right: the HUD over the avatar ----
         var hud = Panel("Hud", liveScreen.transform, new Color(Card.r, Card.g, Card.b, 0.92f));
-        Place(hud.gameObject, new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(-28, -28), new Vector2(420, 392));
+        Place(hud.gameObject, new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(-28, -28), new Vector2(420, 450));
 
         statusDot = Panel("Dot", hud.transform, Bad);
         Place(statusDot.gameObject, new Vector2(0, 1f), new Vector2(0, 1f), new Vector2(26, -30), new Vector2(14, 14));
@@ -294,12 +313,16 @@ public class AppShell : MonoBehaviour
         recordBtn = Btn("Record", hud.transform, "Record take", Subtle, SubtleHi, Ink, 20, OnRecord, out recordLabel);
         Place(recordBtn.gameObject, new Vector2(.5f, 1f), new Vector2(.5f, 1f), new Vector2(0, -204), new Vector2(368, 52));
 
+        livePreviewBtn = Btn("Preview", hud.transform, "Preview last take", Subtle, SubtleHi, Ink, 18,
+                             OnPreview, out livePreviewLabel);
+        Place(livePreviewBtn.gameObject, new Vector2(.5f, 1f), new Vector2(.5f, 1f), new Vector2(0, -262), new Vector2(368, 46));
+
         Text ignore;
         var stop = Btn("Stop", hud.transform, "Stop and close camera", Subtle, SubtleHi, Muted, 18, OnStop, out ignore);
-        Place(stop.gameObject, new Vector2(.5f, 1f), new Vector2(.5f, 1f), new Vector2(0, -260), new Vector2(368, 46));
+        Place(stop.gameObject, new Vector2(.5f, 1f), new Vector2(.5f, 1f), new Vector2(0, -314), new Vector2(368, 46));
 
         savedText = Label("Saved", hud.transform, "", 15, Good);
-        Place(savedText.gameObject, new Vector2(0, 1f), new Vector2(0, 1f), new Vector2(26, -314), new Vector2(370, 70));
+        Place(savedText.gameObject, new Vector2(0, 1f), new Vector2(0, 1f), new Vector2(26, -368), new Vector2(370, 70));
     }
 
     void BuildProblem(Transform root)
@@ -379,8 +402,21 @@ public class AppShell : MonoBehaviour
     }
 
     // ---------------------------------------------------------------- actions
+    void OnPreview()
+    {
+        if (motion == null) return;
+        if (motion.IsPlaying) { motion.StopPlayback(); return; }
+        if (!motion.StartPlayback())
+        {
+            savedNote = motion.LastError ?? "Nothing to preview.";
+            savedNoteAt = Time.unscaledTime;
+        }
+    }
+
     void OnStart()
     {
+        // Hand the rig back to the driver from a clean pose, not mid-replay.
+        if (motion != null) motion.StopPlayback();
         if (vision == null) { Problem("Nothing to start", "VisionLauncher is missing from the scene."); return; }
 
         // The list may never have loaded (no cameras, or we could not ask).
@@ -460,9 +496,11 @@ public class AppShell : MonoBehaviour
         if (liveScreen != null)     liveScreen.SetActive(p == Phase.Live);
         if (problemScreen != null)  problemScreen.SetActive(p == Phase.Problem);
 
-        // Only the live view splits the window; every other screen is full.
+        // Menu and live view share one layout: panel on the left, avatar on the
+        // right. The starting and problem screens are opaque and full-window, so
+        // the 3D view behind them does not matter.
         if (sceneCamera != null)
-            sceneCamera.rect = (p == Phase.Live)
+            sceneCamera.rect = (p == Phase.Live || p == Phase.Menu)
                 ? new Rect(cameraSplit, 0f, 1f - cameraSplit, 1f)
                 : new Rect(0f, 0f, 1f, 1f);
 
@@ -527,6 +565,7 @@ public class AppShell : MonoBehaviour
                     camListShown = true;
                     ShowCameraList();
                 }
+                UpdateMenuPreview();
                 break;
 
             case Phase.Starting:
@@ -542,6 +581,22 @@ public class AppShell : MonoBehaviour
                 if (problemBody != null) problemBody.text = problemBodyText;
                 break;
         }
+    }
+
+    void UpdateMenuPreview()
+    {
+        bool has = motion != null && motion.HasTake;
+        bool playing = motion != null && motion.IsPlaying;
+
+        if (menuPreviewBtn != null) menuPreviewBtn.interactable = has || playing;
+        if (menuPreviewLabel != null)
+            menuPreviewLabel.text = playing ? "Stop preview"
+                                  : has ? "Preview last take  (" + motion.TakeLength.ToString("0.0") + "s)"
+                                  : "Preview  -  record a take first";
+        if (avatarCaption != null)
+            avatarCaption.text = playing
+                ? "Previewing take   " + motion.PlayPosition.ToString("0.0") + " / " + motion.TakeLength.ToString("0.0") + " s"
+                : "Your avatar  -  press Start to drive it with the camera";
     }
 
     void UpdateStarting()
@@ -602,8 +657,18 @@ public class AppShell : MonoBehaviour
         else if (!cal) { status = "Ready - press Calibrate"; col = Warn; }
         else { status = "Tracking you"; col = Good; }
 
+        // A preview overrides the live pose (it writes in LateUpdate, after the
+        // driver), so say so rather than claiming we are tracking the user.
+        bool playing = motion != null && motion.IsPlaying;
+        if (playing) { status = "Previewing take - live paused"; col = Accent; }
+
         if (liveStatus != null) { liveStatus.text = status; liveStatus.color = col; }
         if (statusDot != null) statusDot.color = col;
+
+        if (livePreviewBtn != null)
+            livePreviewBtn.interactable = motion != null && (motion.HasTake || playing) && !motion.IsRecording;
+        if (livePreviewLabel != null)
+            livePreviewLabel.text = playing ? "Stop preview" : "Preview last take";
 
         if (liveStats != null)
         {

@@ -66,10 +66,26 @@ public class MotionRecorder : MonoBehaviour
     {
         public Vector3 rootPos;
         public Quaternion[] local;
+        public float t;             // cumulative seconds, for accurate playback
     }
 
     readonly List<Frame> frames = new List<Frame>();
     float frameTimeSum;
+
+    // ---- playback ----
+    /// <summary>Is the last take currently replaying on the rig?</summary>
+    public bool IsPlaying { get; private set; }
+    /// <summary>Is there a take in memory to replay?</summary>
+    public bool HasTake { get { return frames.Count > 1 && joints.Count > 1; } }
+    /// <summary>Length of the take in seconds.</summary>
+    public float TakeLength { get { return frames.Count > 1 ? frames[frames.Count - 1].t : 0f; } }
+    /// <summary>Where playback has reached, in seconds.</summary>
+    public float PlayPosition { get; private set; }
+
+    [Tooltip("Loop the preview instead of stopping at the end.")]
+    public bool loopPlayback = true;
+
+    int playCursor;             // monotonic hint so playback does not rescan
 
     void Awake()
     {
@@ -85,6 +101,7 @@ public class MotionRecorder : MonoBehaviour
 
     public bool StartRecording()
     {
+        StopPlayback();             // never record a replay of the previous take
         LastError = null;
         LastSavePath = null;
         if (target == null)
@@ -148,20 +165,104 @@ public class MotionRecorder : MonoBehaviour
 
     void LateUpdate()
     {
-        // LateUpdate: the driver poses the bones in Update, so this samples the
-        // finished pose for the frame rather than a half-applied one.
-        if (!IsRecording) return;
-
-        var f = new Frame
+        // LateUpdate for BOTH directions, and for the same reason: the driver
+        // poses the bones in Update, so recording here samples the finished pose
+        // rather than a half-applied one, and playback here overwrites the
+        // driver instead of being overwritten by it. That means preview works
+        // without having to disable the driver.
+        if (IsRecording)
         {
-            rootPos = joints[0].t.position,
-            local = new Quaternion[joints.Count],
-        };
-        for (int i = 0; i < joints.Count; i++) f.local[i] = joints[i].t.localRotation;
-        frames.Add(f);
+            RecordedSeconds += Time.deltaTime;
+            frameTimeSum += Time.deltaTime;
 
-        RecordedSeconds += Time.deltaTime;
-        frameTimeSum += Time.deltaTime;
+            var f = new Frame
+            {
+                rootPos = joints[0].t.position,
+                local = new Quaternion[joints.Count],
+                t = RecordedSeconds,
+            };
+            for (int i = 0; i < joints.Count; i++) f.local[i] = joints[i].t.localRotation;
+            frames.Add(f);
+            return;
+        }
+
+        if (IsPlaying) ApplyPlayback();
+    }
+
+    // -------------------------------------------------------------- playback
+    public void TogglePlayback()
+    {
+        if (IsPlaying) StopPlayback();
+        else StartPlayback();
+    }
+
+    // Pose before playback started. Playback writes the Hips' WORLD position,
+    // but root motion moves the Avatar transform, not the Hips -- so without
+    // restoring this, a preview would leave the Hips displaced inside its parent
+    // and the avatar misaligned for the rest of the session.
+    Vector3 savedHipsLocalPos;
+    Quaternion[] savedLocal;
+
+    public bool StartPlayback()
+    {
+        LastError = null;
+        if (IsRecording) { LastError = "Still recording."; return false; }
+        if (!HasTake) { LastError = "Nothing recorded yet."; return false; }
+
+        savedHipsLocalPos = joints[0].t.localPosition;
+        savedLocal = new Quaternion[joints.Count];
+        for (int i = 0; i < joints.Count; i++)
+            savedLocal[i] = joints[i].t != null ? joints[i].t.localRotation : Quaternion.identity;
+
+        PlayPosition = 0f;
+        playCursor = 0;
+        IsPlaying = true;
+        return true;
+    }
+
+    public void StopPlayback()
+    {
+        bool wasPlaying = IsPlaying || PlayPosition > 0f;
+        IsPlaying = false;
+        PlayPosition = 0f;
+        playCursor = 0;
+
+        if (wasPlaying && savedLocal != null && savedLocal.Length == joints.Count)
+        {
+            joints[0].t.localPosition = savedHipsLocalPos;
+            for (int i = 0; i < joints.Count; i++)
+                if (joints[i].t != null) joints[i].t.localRotation = savedLocal[i];
+        }
+        savedLocal = null;
+    }
+
+    void ApplyPlayback()
+    {
+        float len = TakeLength;
+        if (len <= 0f) { StopPlayback(); return; }
+
+        PlayPosition += Time.deltaTime;
+        if (PlayPosition >= len)
+        {
+            if (!loopPlayback) { PlayPosition = len; IsPlaying = false; }
+            else { PlayPosition -= len; playCursor = 0; }
+        }
+
+        // Frames were sampled at a variable rate, so seek by timestamp rather
+        // than assuming a fixed step. The cursor only ever moves forward, so a
+        // long take costs no more than a short one.
+        if (playCursor >= frames.Count) playCursor = 0;
+        while (playCursor < frames.Count - 1 && frames[playCursor + 1].t <= PlayPosition) playCursor++;
+        while (playCursor > 0 && frames[playCursor].t > PlayPosition) playCursor--;
+
+        var fr = frames[playCursor];
+        if (fr.local == null || fr.local.Length != joints.Count) return;
+
+        joints[0].t.position = fr.rootPos;
+        for (int i = 0; i < joints.Count; i++)
+        {
+            if (joints[i].t != null) joints[i].t.localRotation = fr.local[i];
+        }
     }
 
     // ----------------------------------------------------------------- export
