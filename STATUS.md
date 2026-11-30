@@ -1,9 +1,10 @@
 # PoseStream — Status
 
-**Version: v0.18.0 "Application"** — PoseStream is a double-clickable Windows
+**Version: v0.19.0 "Demo-ready"** — PoseStream is a double-clickable Windows
 application with a start menu, a camera picker, and a side-by-side view of the
-camera and the avatar. It opens the webcam only when you press Start, and
-performances can be recorded and exported as BVH from the app itself.
+camera and the avatar. It opens the webcam only when you press Start. Takes can
+be recorded, previewed on the avatar, and exported as BVH. Calibrate and Record
+count down in large numbers with beeps, so it can be run from performing distance.
 
 UPES Minor Project · Anuvrat Deswal, Devansh Srivastava, Tanishka Aggrawal,
 Jalaj Singhal · Mentor: Dr. Bhupendra Singh
@@ -41,13 +42,13 @@ webcam -> MediaPipe Holistic -> One Euro filter -> UDP/JSON :5005 -> Unity -> ri
 | Fingers | All 15 segments per hand |
 | **Root motion** | Whole body travels with you (sideways + depth), clamped so it can't leave the stage |
 | **Ground lock** | Lowest foot is pinned to the floor each frame — stops floating/sinking |
-| Calibration | On-screen T-pose button (new Input System safe) |
+| Calibration | Button or **C** key; 5 s countdown in large numbers with beeps. Stand like the avatar (idle pose, not a T-pose) |
 | **Performance** | ~**25 fps / 41 ms** end-to-end (was 12.3 fps / 94 ms): threaded capture + a lighter split detection backend |
 | **Recording** | Two paths: **BVH from the app** at runtime (`MotionRecorder`, opens in Blender/Maya), and a Unity `.anim` clip in the Editor (`PoseRecorder`) |
 | Socket | `SO_REUSEADDR` bind |
-| Scene | Idle.fbx avatar, ground plane, framed camera, soft shadows |
+| Scene | **Y Bot** in a standing idle pose (most upright frame, 1.5 deg lean), ground plane, framed camera, soft shadows |
 
-### Standalone app (v0.18.0)
+### Standalone app (v0.19.0)
 | Feature | Notes |
 |---|---|
 | One executable | `PoseStream.exe` starts the vision process itself; no Python or Unity install needed |
@@ -56,9 +57,11 @@ webcam -> MediaPipe Holistic -> One Euro filter -> UDP/JSON :5005 -> Unity -> ri
 | **Side-by-side view** | Camera feed + tracked skeleton on the left half, driven avatar on the right. Frames come from the vision process (one process per webcam), so the skeleton overlay comes free |
 | **Camera-blocked screen** | A Win32 app gets no permission prompt — Windows has one global switch. The app detects the failure, explains it, and links to the settings page |
 | **Record + export** | BVH written to `Recordings/` next to the exe. Verified by forward kinematics against Unity's own joint positions to 0.00077 cm |
+| **Preview** | Replays the last take on the avatar from the menu or live view; pose restored exactly afterwards |
+| **Countdowns + shortcuts** | 5 s countdown with beeps before Calibrate and Record, REC badge while recording. Keys: C calibrate, R record, P preview, Esc stop |
 | Clean shutdown | A watchdog stops the vision process even if the app is force-killed, so it never orphans and locks the webcam |
 | Self-contained | Dependency audit: no external DLLs; the Visual C++ runtime is bundled |
-| Size | 484 MB installed |
+| Size | 487 MB installed |
 
 ### Deliverables
 - `PoseStream_Synopsis.pptx` (13 slides)

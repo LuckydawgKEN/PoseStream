@@ -2,7 +2,7 @@
 
 Everything you need to run, understand and work on PoseStream.
 
-**Version:** v0.18.0 "Application"
+**Version:** v0.19.0 "Demo-ready"
 **Repo:** github.com/LuckydawgKEN/PoseStream (private — ask Anuvrat for access)
 **Team:** Anuvrat Deswal, Devansh Srivastava, Tanishka Aggrawal, Jalaj Singhal
 **Mentor:** Dr. Bhupendra Singh
@@ -94,26 +94,42 @@ contains the avatar, the ground, the camera and the driver — nothing to wire u
 
 If you just want to use PoseStream rather than develop it, use the packaged app:
 
-1. Double-click **`PoseStream.exe`** in `Builds/PoseStream_v0.18.0/`.
+1. Double-click **`PoseStream.exe`** in `Builds/PoseStream_v0.19.0/`.
 2. If Windows says *"Windows protected your PC"* → **More info → Run anyway**.
    That is SmartScreen complaining the app is not code-signed, not a virus warning.
 3. You get a **start menu**. Pick your camera from the list — it shows real
    device names, so "Iriun Webcam" is unambiguously your phone.
 4. Press **Start**. The camera is not touched until this point; the webcam light
    stays off while the menu is up.
-5. Stand back so your whole body is in frame, press **Calibrate**, hold still
-   through the countdown, then move.
+5. Press **Calibrate** (or **C**). You get a **5 second countdown** in large
+   numbers with a beep each second -- time to walk back until your whole body is
+   in frame. Stand **like the avatar** (relaxed, arms down) and hold still until
+   it shows **GO**, then move.
 
 You now see the **camera view and skeleton on the left** and the **avatar on the
 right**, in one window. Those frames come from the vision process rather than
 from Unity, because a webcam can only be opened by one program at a time — which
 is also why you get the skeleton overlay for free.
 
-**Record a take:** press **Record take**, perform, then **Stop and save**. The
-file lands in `Recordings/` next to the exe as a `.bvh`, which Blender, Maya and
-MotionBuilder open directly. The HUD tells you the filename.
+**Record a take:** press **Record** (or **R**). Recording starts after a 5 second
+countdown, so the take begins with you already in position, and a red **REC**
+badge shows while it runs. Press **R** again to save. The file lands in
+`Recordings/` next to the exe as a `.bvh`, which Blender, Maya and MotionBuilder
+open directly. The HUD tells you the filename. Press **R** during the countdown
+to cancel.
 
-**Stop** releases the webcam and returns you to the menu. **Esc** works too.
+**Preview it:** press **Preview** (or **P**) to replay the last take on the
+avatar -- from the live view or back at the menu with the camera off.
+
+**Stop** (or **Esc**) releases the webcam and returns you to the menu. Leaving
+mid-recording saves the take rather than dropping it.
+
+| Key | Does |
+|---|---|
+| **C** | Calibrate (5 s countdown) |
+| **R** | Record / cancel countdown / save |
+| **P** | Preview the last take |
+| **Esc** | Stop the camera; quit from the menu |
 
 ### If the app says the camera is unavailable
 

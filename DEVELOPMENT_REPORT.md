@@ -4,7 +4,7 @@
 **Course:** Minor Project, UPES
 **Team:** Anuvrat Deswal, Devansh Srivastava, Tanishka Aggrawal, Jalaj Singhal
 **Mentor:** Dr. Bhupendra Singh
-**Current version:** v0.18.0 "Application"
+**Current version:** v0.19.0 "Demo-ready"
 **Repository:** github.com/LuckydawgKEN/PoseStream (private)
 
 > **Note on versioning.** Development was continuous rather than tagged release
@@ -63,6 +63,7 @@ per-character rescaling.
 | v0.17.0 | Standalone Windows application | Both |
 | v0.17.1 | Code review: eleven defects fixed | Both |
 | v0.18.0 | Application shell, side-by-side view, runtime BVH recording | Both |
+| v0.19.0 | Take preview, readable UI, countdowns and shortcuts, YBot avatar | Both |
 
 ### v0.1.0 — Perception pipeline
 
@@ -411,6 +412,55 @@ positions: the incorrect ordering showed as errors around one metre, while the
 corrected file agrees to **0.00077 cm** across 65 joints with bone lengths
 constant to six decimal places.
 
+### v0.19.0 — Preview, legibility, countdowns and presentation
+
+**Take preview.** A recorded take can be replayed on the avatar from the menu or
+the live view, so a performance is checked before it is exported, and can be
+shown with the webcam off. Frames are seeked by timestamp because they are
+sampled at a variable rate. Playback writes in `LateUpdate`, after the driver,
+so it needs no special interaction with the tracking code. One defect was
+designed out rather than discovered: playback positions the Hips bone in world
+space, but root motion moves the avatar's parent transform, so without
+restoring the pre-preview pose a single preview would have left the avatar
+permanently misaligned. The pose is snapshotted and restored exactly (verified
+to 0.000 mm and 0.000 degrees).
+
+**The avatar is visible before the camera is on.** The menu previously covered
+the window, so the model could not be seen until tracking started. The menu now
+uses the same split as the live view: controls on the left, avatar on the right.
+
+**Legibility.** The interface was reported as unreadable. There were three
+independent causes. The Editor's Game view had "Low Resolution Aspect Ratios"
+enabled, so on a 125% display it rendered at a lower resolution and upscaled --
+an editor setting, not a code fault, and absent from built applications. The
+canvas was designed at 1920x1080 while the application opens at 1600x900, so the
+interface was drawn at 83% and small labels fell to about 13 pixels; it is now
+designed at the application's own window size. And the live controls panel sat
+directly over the avatar, while the caption under the avatar was grey text on a
+grey floor. The controls now sit beneath the camera feed in the left column, and
+the empty camera panel no longer flashes white before the first frame.
+
+**Operating it from a distance.** The performer stands two to three metres from
+the camera, but calibration gave three seconds, announced in small text, and
+every recording began with the performer walking back from the keyboard. Both
+Calibrate and Record now count down five seconds in very large numbers over the
+avatar, with a beep each second, and recording shows a large REC indicator.
+Keyboard shortcuts (C, R, P) remove the need for the mouse. Testing this exposed
+one more ordering defect: calibration reads the current bone rotations as the
+rest pose, so calibrating during a preview would have captured a frame of the
+replay. Calibration now stops any preview first.
+
+**Avatar.** The demonstration avatar is now Mixamo's Y Bot in a standing idle
+pose, chosen as the most upright frame of the clip (spine lean 1.5 degrees),
+replacing the earlier model whose idle pose leaned by about 13 degrees.
+
+**Robustness.** A second review of the shipped code found two hangs. The preview
+server wrote frames from the capture loop on a blocking socket, so a viewer that
+stopped reading would have frozen the tracking; frames now go through a one-slot
+buffer and a separate sender thread, and under a consumer that never reads, no
+capture-loop call exceeded 10 ms. The camera-list query redirected the child's
+error stream without reading it, which could deadlock the menu; it is now drained.
+
 ---
 
 ## 4. Rejected development branch
@@ -452,7 +502,7 @@ the camera and the tracked skeleton beside the driven avatar. It requires no
 Python or Unity installation, opens the camera only when asked, releases it on
 request, and shuts the vision process down on exit. Performances can be recorded
 and exported as BVH from the application itself, and as a Unity animation clip
-from the Editor.
+from the Editor, and a recorded take can be previewed on the avatar first.
 
 ### Not implemented
 
