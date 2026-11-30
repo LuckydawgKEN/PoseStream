@@ -59,11 +59,12 @@ public class AppShell : MonoBehaviour
     static readonly Color Warn     = new Color(1.00f, 0.72f, 0.20f, 1f);
     static readonly Color Bad      = new Color(1.00f, 0.42f, 0.42f, 1f);
     static readonly Color Ink      = new Color(0.91f, 0.94f, 0.97f, 1f);
-    static readonly Color Muted    = new Color(0.60f, 0.66f, 0.74f, 1f);
+    static readonly Color Muted    = new Color(0.74f, 0.79f, 0.86f, 1f);   // was 0.60/0.66/0.74: too dim to read
 
     Font font;
     GameObject menuScreen, startingScreen, liveScreen, problemScreen;
     RawImage camView;
+    Text camWaiting;
     AspectRatioFitter camFit;
     Text camPickStatus, startingBody, liveStatus, liveStats, problemHead, problemBody, recordLabel, savedText;
     Image statusDot;
@@ -185,9 +186,15 @@ public class AppShell : MonoBehaviour
         var canvas = canvasGO.AddComponent<Canvas>();
         canvas.renderMode = RenderMode.ScreenSpaceOverlay;
         canvas.sortingOrder = 100;
+        // Snap to whole pixels: crisper text and edges. Safe here because the UI
+        // is static; pixelPerfect only causes jitter on moving elements.
+        canvas.pixelPerfect = true;
         var scaler = canvasGO.AddComponent<CanvasScaler>();
         scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
-        scaler.referenceResolution = new Vector2(1920, 1080);
+        // Designed at the app's own default window (1600x900), so the UI is
+        // drawn 1:1 there. At 1920x1080 it was shrunk to 83% in the app's
+        // actual window, pushing small labels down to ~13 px.
+        scaler.referenceResolution = new Vector2(1600, 900);
         scaler.screenMatchMode = CanvasScaler.ScreenMatchMode.MatchWidthOrHeight;
         scaler.matchWidthOrHeight = 0.5f;
         canvasGO.AddComponent<GraphicRaycaster>();
@@ -214,22 +221,22 @@ public class AppShell : MonoBehaviour
         srt.offsetMin = Vector2.zero; srt.offsetMax = Vector2.zero;
 
         var card = Panel("Card", menuScreen.transform, Card);
-        Place(card.gameObject, new Vector2(cameraSplit * 0.5f, .5f), new Vector2(.5f, .5f), Vector2.zero, new Vector2(680, 740));
+        Place(card.gameObject, new Vector2(cameraSplit * 0.5f, .5f), new Vector2(.5f, .5f), Vector2.zero, new Vector2(680, 720));
 
         var title = Label("Title", card.transform, "PoseStream", 64, Ink, TextAnchor.UpperCenter, FontStyle.Bold);
         Place(title.gameObject, new Vector2(.5f, 1f), new Vector2(.5f, 1f), new Vector2(0, -46), new Vector2(620, 76));
 
-        var sub = Label("Sub", card.transform, "Markerless motion capture", 22, Muted, TextAnchor.UpperCenter);
+        var sub = Label("Sub", card.transform, "Markerless motion capture", 24, Muted, TextAnchor.UpperCenter);
         Place(sub.gameObject, new Vector2(.5f, 1f), new Vector2(.5f, 1f), new Vector2(0, -122), new Vector2(620, 30));
 
-        var pick = Label("Pick", card.transform, "CHOOSE A CAMERA", 16, Muted, TextAnchor.UpperLeft, FontStyle.Bold);
+        var pick = Label("Pick", card.transform, "CHOOSE A CAMERA", 18, Muted, TextAnchor.UpperLeft, FontStyle.Bold);
         Place(pick.gameObject, new Vector2(0, 1f), new Vector2(0, 1f), new Vector2(48, -180), new Vector2(400, 22));
 
         var rowGO = Node("CamRow", card.transform);
         Place(rowGO, new Vector2(0, 1f), new Vector2(0, 1f), new Vector2(48, -210), new Vector2(584, 180));
         camRow = RT(rowGO);
 
-        camPickStatus = Label("CamStatus", card.transform, "Looking for cameras...", 18, Muted);
+        camPickStatus = Label("CamStatus", card.transform, "Looking for cameras...", 20, Muted);
         Place(camPickStatus.gameObject, new Vector2(0, 1f), new Vector2(0, 1f), new Vector2(48, -214), new Vector2(584, 60));
 
         Text ignore;
@@ -243,14 +250,20 @@ public class AppShell : MonoBehaviour
         var quit = Btn("Quit", card.transform, "Quit", Subtle, SubtleHi, Ink, 22, OnQuit, out ignore);
         Place(quit.gameObject, new Vector2(.5f, 0f), new Vector2(.5f, 0f), new Vector2(0, 66), new Vector2(584, 58));
 
-        var foot = Label("Foot", menuScreen.transform,
-            "The camera is not opened until you press Start.", 17, Muted, TextAnchor.LowerCenter);
-        Place(foot.gameObject, new Vector2(cameraSplit * 0.5f, 0f), new Vector2(.5f, 0f), new Vector2(0, 28), new Vector2(900, 26));
+        // Inside the card, under Quit: as a separate line below the card it
+        // collided with the card's bottom edge in shorter windows.
+        var foot = Label("Foot", card.transform,
+            "The camera is not opened until you press Start.", 19, Muted, TextAnchor.LowerCenter);
+        Place(foot.gameObject, new Vector2(.5f, 0f), new Vector2(.5f, 0f), new Vector2(0, 22), new Vector2(620, 26));
 
-        // Caption under the avatar on the right-hand side.
-        avatarCaption = Label("AvatarCaption", menuScreen.transform, "", 20, Muted, TextAnchor.LowerCenter);
-        Place(avatarCaption.gameObject, new Vector2((1f + cameraSplit) * 0.5f, 0f), new Vector2(.5f, 0f),
-              new Vector2(0, 28), new Vector2(820, 30));
+        // Caption under the avatar on the right-hand side. It sits over the 3D
+        // floor, which is light grey, so it needs its own dark backing -- plain
+        // grey text there was invisible.
+        var capBg = Panel("AvatarCaptionBg", menuScreen.transform, new Color(0.03f, 0.04f, 0.06f, 0.72f));
+        Place(capBg.gameObject, new Vector2((1f + cameraSplit) * 0.5f, 0f), new Vector2(.5f, 0f),
+              new Vector2(0, 20), new Vector2(720, 48));
+        avatarCaption = Label("AvatarCaption", capBg.transform, "", 21, Ink, TextAnchor.MiddleCenter);
+        Fill(avatarCaption.gameObject, 12, 0, 12, 0);
     }
 
     void BuildStarting(Transform root)
@@ -261,7 +274,7 @@ public class AppShell : MonoBehaviour
         var t = Label("Title", startingScreen.transform, "Starting camera", 48, Ink, TextAnchor.LowerCenter, FontStyle.Bold);
         Place(t.gameObject, new Vector2(.5f, .5f), new Vector2(.5f, 0f), new Vector2(0, 30), new Vector2(900, 60));
 
-        startingBody = Label("Body", startingScreen.transform, "", 20, Muted, TextAnchor.UpperCenter);
+        startingBody = Label("Body", startingScreen.transform, "", 22, Muted, TextAnchor.UpperCenter);
         Place(startingBody.gameObject, new Vector2(.5f, .5f), new Vector2(.5f, 1f), new Vector2(0, -10), new Vector2(820, 120));
 
         Text ignore;
@@ -271,58 +284,82 @@ public class AppShell : MonoBehaviour
 
     void BuildLive(Transform root)
     {
-        // Transparent: the 3D avatar renders through the right-hand side.
+        // Same layout as the menu: everything you interact with lives in the
+        // LEFT column, and the avatar on the right is never covered. The HUD
+        // used to float top-right, where it sat on top of the avatar itself.
         liveScreen = Node("Live", root);
         Fill(liveScreen);
 
-        // ---- left: the camera view, letterboxed so it is never stretched ----
+        const float HUD_H = 250f;
+
         var left = Panel("CamSide", liveScreen.transform, new Color(0.02f, 0.03f, 0.04f, 1f));
         var lrt = RT(left.gameObject);
         lrt.anchorMin = new Vector2(0, 0);
         lrt.anchorMax = new Vector2(cameraSplit, 1);
         lrt.offsetMin = Vector2.zero; lrt.offsetMax = Vector2.zero;
 
-        var viewGO = Node("CamView", left.transform);
-        Fill(viewGO, 12, 12, 12, 12);
+        var tag = Label("Tag", left.transform, "CAMERA  -  what the tracker sees", 18, Muted, TextAnchor.UpperLeft, FontStyle.Bold);
+        Place(tag.gameObject, new Vector2(0, 1f), new Vector2(0, 1f), new Vector2(20, -16), new Vector2(520, 24));
+
+        // ---- camera feed: fills the space above the HUD, letterboxed ----
+        var feedArea = Node("FeedArea", left.transform);
+        Fill(feedArea, 12, HUD_H + 24, 12, 48);
+
+        // Shown until the first frame arrives. An empty RawImage draws solid
+        // WHITE, which flashed a bright block at every start-up.
+        camWaiting = Label("Waiting", feedArea.transform, "Waiting for the camera...", 22, Muted, TextAnchor.MiddleCenter);
+        Fill(camWaiting.gameObject);
+
+        var viewGO = Node("CamView", feedArea.transform);
+        Fill(viewGO);
         camView = viewGO.AddComponent<RawImage>();
         camView.color = Color.white;
+        camView.enabled = false;            // until there is a texture
         camFit = viewGO.AddComponent<AspectRatioFitter>();
         camFit.aspectMode = AspectRatioFitter.AspectMode.FitInParent;
         camFit.aspectRatio = 16f / 9f;
 
-        var tag = Label("Tag", left.transform, "CAMERA  -  what the tracker sees", 16, Muted, TextAnchor.UpperLeft, FontStyle.Bold);
-        Place(tag.gameObject, new Vector2(0, 1f), new Vector2(0, 1f), new Vector2(20, -16), new Vector2(520, 22));
-
-        // ---- right: the HUD over the avatar ----
-        var hud = Panel("Hud", liveScreen.transform, new Color(Card.r, Card.g, Card.b, 0.92f));
-        Place(hud.gameObject, new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(-28, -28), new Vector2(420, 450));
+        // ---- HUD: bottom of the left column ----
+        var hud = Panel("Hud", left.transform, Card);
+        var hrt = RT(hud.gameObject);
+        hrt.anchorMin = new Vector2(0f, 0f);
+        hrt.anchorMax = new Vector2(1f, 0f);
+        hrt.pivot = new Vector2(.5f, 0f);
+        hrt.offsetMin = new Vector2(12f, 12f);
+        hrt.offsetMax = new Vector2(-12f, 12f + HUD_H);
 
         statusDot = Panel("Dot", hud.transform, Bad);
-        Place(statusDot.gameObject, new Vector2(0, 1f), new Vector2(0, 1f), new Vector2(26, -30), new Vector2(14, 14));
+        Place(statusDot.gameObject, new Vector2(0, 1f), new Vector2(0, 1f), new Vector2(24, -26), new Vector2(14, 14));
 
         liveStatus = Label("Status", hud.transform, "", 24, Ink, TextAnchor.UpperLeft, FontStyle.Bold);
-        Place(liveStatus.gameObject, new Vector2(0, 1f), new Vector2(0, 1f), new Vector2(50, -22), new Vector2(350, 32));
+        Place(liveStatus.gameObject, new Vector2(0, 1f), new Vector2(0, 1f), new Vector2(48, -16), new Vector2(520, 32));
 
-        liveStats = Label("Stats", hud.transform, "", 17, Muted);
-        Place(liveStats.gameObject, new Vector2(0, 1f), new Vector2(0, 1f), new Vector2(26, -62), new Vector2(370, 60));
+        liveStats = Label("Stats", hud.transform, "", 19, Muted);
+        var srt = RT(liveStats.gameObject);
+        srt.anchorMin = new Vector2(0, 1f); srt.anchorMax = new Vector2(1, 1f); srt.pivot = new Vector2(0, 1f);
+        srt.offsetMin = new Vector2(24, -104); srt.offsetMax = new Vector2(-24, -54);
 
-        calibrateBtn = Btn("Calibrate", hud.transform, "Calibrate", Accent, AccentHi, Color.white, 26,
+        // Four controls in one row, sharing the width evenly.
+        var row = Node("Buttons", hud.transform);
+        var rrt = RT(row);
+        rrt.anchorMin = new Vector2(0, 1f); rrt.anchorMax = new Vector2(1, 1f); rrt.pivot = new Vector2(.5f, 1f);
+        rrt.offsetMin = new Vector2(24, -176); rrt.offsetMax = new Vector2(-24, -116);
+        var hl = row.AddComponent<HorizontalLayoutGroup>();
+        hl.spacing = 10; hl.childControlWidth = true; hl.childControlHeight = true;
+        hl.childForceExpandWidth = true; hl.childForceExpandHeight = true;
+
+        calibrateBtn = Btn("Calibrate", row.transform, "Calibrate", Accent, AccentHi, Color.white, 20,
                            OnCalibrate, out calibrateLabel);
-        Place(calibrateBtn.gameObject, new Vector2(.5f, 1f), new Vector2(.5f, 1f), new Vector2(0, -132), new Vector2(368, 64));
-
-        recordBtn = Btn("Record", hud.transform, "Record take", Subtle, SubtleHi, Ink, 20, OnRecord, out recordLabel);
-        Place(recordBtn.gameObject, new Vector2(.5f, 1f), new Vector2(.5f, 1f), new Vector2(0, -204), new Vector2(368, 52));
-
-        livePreviewBtn = Btn("Preview", hud.transform, "Preview last take", Subtle, SubtleHi, Ink, 18,
+        recordBtn = Btn("Record", row.transform, "Record take", Subtle, SubtleHi, Ink, 18, OnRecord, out recordLabel);
+        livePreviewBtn = Btn("Preview", row.transform, "Preview take", Subtle, SubtleHi, Ink, 18,
                              OnPreview, out livePreviewLabel);
-        Place(livePreviewBtn.gameObject, new Vector2(.5f, 1f), new Vector2(.5f, 1f), new Vector2(0, -262), new Vector2(368, 46));
-
         Text ignore;
-        var stop = Btn("Stop", hud.transform, "Stop and close camera", Subtle, SubtleHi, Muted, 18, OnStop, out ignore);
-        Place(stop.gameObject, new Vector2(.5f, 1f), new Vector2(.5f, 1f), new Vector2(0, -314), new Vector2(368, 46));
+        var stop = Btn("Stop", row.transform, "Stop camera", Subtle, SubtleHi, Ink, 18, OnStop, out ignore);
 
-        savedText = Label("Saved", hud.transform, "", 15, Good);
-        Place(savedText.gameObject, new Vector2(0, 1f), new Vector2(0, 1f), new Vector2(26, -368), new Vector2(370, 70));
+        savedText = Label("Saved", hud.transform, "", 17, Good);
+        var vrt = RT(savedText.gameObject);
+        vrt.anchorMin = new Vector2(0, 0f); vrt.anchorMax = new Vector2(1, 0f); vrt.pivot = new Vector2(0, 0f);
+        vrt.offsetMin = new Vector2(24, 10); vrt.offsetMax = new Vector2(-24, 64);
     }
 
     void BuildProblem(Transform root)
@@ -336,7 +373,7 @@ public class AppShell : MonoBehaviour
         problemHead = Label("Head", card.transform, "Camera unavailable", 44, Bad, TextAnchor.UpperLeft, FontStyle.Bold);
         Place(problemHead.gameObject, new Vector2(0, 1f), new Vector2(0, 1f), new Vector2(48, -40), new Vector2(800, 56));
 
-        problemBody = Label("Body", card.transform, "", 19, Ink);
+        problemBody = Label("Body", card.transform, "", 20, Ink);
         Place(problemBody.gameObject, new Vector2(0, 1f), new Vector2(0, 1f), new Vector2(48, -110), new Vector2(804, 330));
 
         Text ignore;
@@ -640,12 +677,18 @@ public class AppShell : MonoBehaviour
             return;
         }
 
-        if (camView != null && feed != null && feed.Texture != null)
+        bool haveFrame = feed != null && feed.Texture != null && feed.Connected;
+        if (camView != null)
         {
-            if (camView.texture != feed.Texture) camView.texture = feed.Texture;
-            if (camFit != null && feed.Texture.height > 0)
-                camFit.aspectRatio = (float)feed.Texture.width / feed.Texture.height;
+            camView.enabled = haveFrame;    // empty RawImage = solid white block
+            if (haveFrame)
+            {
+                if (camView.texture != feed.Texture) camView.texture = feed.Texture;
+                if (camFit != null && feed.Texture.height > 0)
+                    camFit.aspectRatio = (float)feed.Texture.width / feed.Texture.height;
+            }
         }
+        if (camWaiting != null) camWaiting.gameObject.SetActive(!haveFrame);
 
         bool recv = driver != null && driver.IsReceiving;
         float cd = driver != null ? driver.CalibrateIn : 0f;
@@ -668,7 +711,7 @@ public class AppShell : MonoBehaviour
         if (livePreviewBtn != null)
             livePreviewBtn.interactable = motion != null && (motion.HasTake || playing) && !motion.IsRecording;
         if (livePreviewLabel != null)
-            livePreviewLabel.text = playing ? "Stop preview" : "Preview last take";
+            livePreviewLabel.text = playing ? "Stop preview" : "Preview take";
 
         if (liveStats != null)
         {
@@ -691,7 +734,7 @@ public class AppShell : MonoBehaviour
         bool rec = motion != null && motion.IsRecording;
         if (recordLabel != null)
             recordLabel.text = rec
-                ? "Stop and save  (" + motion.RecordedSeconds.ToString("0.0") + "s)"
+                ? "Save  (" + motion.RecordedSeconds.ToString("0.0") + "s)"
                 : "Record take";
         if (recordBtn != null)
         {
