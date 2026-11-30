@@ -2,7 +2,7 @@
 
 Everything you need to run, understand and work on PoseStream.
 
-**Version:** v0.19.0 "Demo-ready"
+**Version:** v0.20.0 "Polished"
 **Repo:** github.com/LuckydawgKEN/PoseStream (private — ask Anuvrat for access)
 **Team:** Anuvrat Deswal, Devansh Srivastava, Tanishka Aggrawal, Jalaj Singhal
 **Mentor:** Dr. Bhupendra Singh
@@ -94,7 +94,7 @@ contains the avatar, the ground, the camera and the driver — nothing to wire u
 
 If you just want to use PoseStream rather than develop it, use the packaged app:
 
-1. Double-click **`PoseStream.exe`** in `Builds/PoseStream_v0.19.0/`.
+1. Double-click **`PoseStream.exe`** in `Builds/PoseStream_v0.20.0/`.
 2. If Windows says *"Windows protected your PC"* → **More info → Run anyway**.
    That is SmartScreen complaining the app is not code-signed, not a virus warning.
 3. You get a **start menu**. Pick your camera from the list — it shows real
@@ -129,6 +129,7 @@ mid-recording saves the take rather than dropping it.
 | **C** | Calibrate (5 s countdown) |
 | **R** | Record / cancel countdown / save |
 | **P** | Preview the last take |
+| **L** | Re-lock the tracker onto whoever is in frame (if it latched onto someone else) |
 | **Esc** | Stop the camera; quit from the menu |
 
 ### If the app says the camera is unavailable

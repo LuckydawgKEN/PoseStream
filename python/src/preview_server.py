@@ -41,6 +41,7 @@ WHY THERE IS A SENDER THREAD
 import socket
 import struct
 import threading
+from collections import deque
 
 import cv2
 
@@ -60,6 +61,7 @@ class PreviewServer:
 
         self._conn = None
         self._slot = None                  # newest encoded frame awaiting send
+        self._commands = deque(maxlen=16)  # one-line commands from the app
         self._lock = threading.Lock()
         self._wake = threading.Event()
         self._running = True
@@ -89,6 +91,39 @@ class PreviewServer:
                 old, self._conn = self._conn, conn
                 self._slot = None           # stale frame, and framing is per-connection
             _shut(old)
+            threading.Thread(target=self._read_loop, args=(conn,), daemon=True).start()
+
+    # ---------------------------------------------------------------- commands
+    def _read_loop(self, conn):
+        """Commands from the app, one per line ("relock" + newline). The app hides
+        the OpenCV window, which is where the keyboard shortcuts used to live, so
+        it asks for things over this same socket instead of a new port."""
+        buf = b""
+        while self._running:
+            try:
+                chunk = conn.recv(256)
+            except socket.timeout:
+                continue                    # the send timeout also applies to recv
+            except OSError:
+                return                      # connection closed or replaced
+            if not chunk:
+                return
+            buf += chunk
+            while b"\n" in buf:
+                line, buf = buf.split(b"\n", 1)
+                cmd = line.decode("ascii", "ignore").strip().lower()
+                if cmd:
+                    with self._lock:
+                        self._commands.append(cmd)
+            if len(buf) > 1024:
+                buf = b""                    # not our protocol; do not grow forever
+
+    def poll_commands(self):
+        """Commands received since the last call, oldest first."""
+        with self._lock:
+            out = list(self._commands)
+            self._commands.clear()
+        return out
 
     @property
     def connected(self):

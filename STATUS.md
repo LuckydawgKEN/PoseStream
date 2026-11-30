@@ -1,10 +1,11 @@
 # PoseStream — Status
 
-**Version: v0.19.0 "Demo-ready"** — PoseStream is a double-clickable Windows
+**Version: v0.20.0 "Polished"** — PoseStream is a double-clickable Windows
 application with a start menu, a camera picker, and a side-by-side view of the
 camera and the avatar. It opens the webcam only when you press Start. Takes can
 be recorded, previewed on the avatar, and exported as BVH. Calibrate and Record
 count down in large numbers with beeps, so it can be run from performing distance.
+The subject lock can be reset from the app (Re-lock button or L).
 
 UPES Minor Project · Anuvrat Deswal, Devansh Srivastava, Tanishka Aggrawal,
 Jalaj Singhal · Mentor: Dr. Bhupendra Singh
@@ -48,7 +49,7 @@ webcam -> MediaPipe Holistic -> One Euro filter -> UDP/JSON :5005 -> Unity -> ri
 | Socket | `SO_REUSEADDR` bind |
 | Scene | **Y Bot** in a standing idle pose (most upright frame, 1.5 deg lean), ground plane, framed camera, soft shadows |
 
-### Standalone app (v0.19.0)
+### Standalone app (v0.20.0)
 | Feature | Notes |
 |---|---|
 | One executable | `PoseStream.exe` starts the vision process itself; no Python or Unity install needed |
@@ -58,7 +59,9 @@ webcam -> MediaPipe Holistic -> One Euro filter -> UDP/JSON :5005 -> Unity -> ri
 | **Camera-blocked screen** | A Win32 app gets no permission prompt — Windows has one global switch. The app detects the failure, explains it, and links to the settings page |
 | **Record + export** | BVH written to `Recordings/` next to the exe. Verified by forward kinematics against Unity's own joint positions to 0.00077 cm |
 | **Preview** | Replays the last take on the avatar from the menu or live view; pose restored exactly afterwards |
-| **Countdowns + shortcuts** | 5 s countdown with beeps before Calibrate and Record, REC badge while recording. Keys: C calibrate, R record, P preview, Esc stop |
+| **Countdowns + shortcuts** | 5 s countdown with beeps before Calibrate and Record, REC badge while recording. Keys: C calibrate, R record, P preview, L re-lock, Esc stop |
+| **Re-lock** | Button or L: tells the vision process to lock onto whoever is in frame, over the preview connection |
+| **Studio look** | Rounded, shadowed UI; dark background and fading grid floor on the 3D side (runtime only, switchable) |
 | Clean shutdown | A watchdog stops the vision process even if the app is force-killed, so it never orphans and locks the webcam |
 | Self-contained | Dependency audit: no external DLLs; the Visual C++ runtime is bundled |
 | Size | 487 MB installed |
@@ -80,7 +83,6 @@ webcam -> MediaPipe Holistic -> One Euro filter -> UDP/JSON :5005 -> Unity -> ri
 | **Feet / ankles** | Unreliable from a desk webcam (ankle confidence ~0.48, toes ~0.30). Thighs are solid (hip 1.00 / knee 0.94) |
 | **Wrist roll** | Not driven — palm rotation is unrecoverable from one camera |
 | **Exported takes opened in Blender** | The BVH export is verified **numerically** (forward kinematics vs Unity's own joint positions, 0.00077 cm, bone lengths rigid) but has **not** been imported into Blender yet. Worth one check before the viva |
-| **Re-lock control in the app** | The `L` key lived on the OpenCV preview window, which the app now hides. Subject-lock reset is currently unreachable from the app UI |
 | **Full-body framing** | Needs distance; a head-and-shoulders shot gives no leg data at all |
 | **H3WB dataset** | Download parked; not needed for the build |
 
@@ -102,5 +104,4 @@ Both are inherent to v14 and were accepted rather than adopting v17.
 2. Run the app on a different laptop to close the last unknown
 3. Open an exported `.bvh` in Blender — one minute, and it proves the export end to end
 4. Devansh: benchmark runs at several distances/lighting for the results table
-5. Add a re-lock button to the app UI
-6. Improve leg/foot capture (full-body framing)
+5. Improve leg/foot capture (full-body framing)

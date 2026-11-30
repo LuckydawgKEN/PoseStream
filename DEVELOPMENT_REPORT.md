@@ -4,7 +4,7 @@
 **Course:** Minor Project, UPES
 **Team:** Anuvrat Deswal, Devansh Srivastava, Tanishka Aggrawal, Jalaj Singhal
 **Mentor:** Dr. Bhupendra Singh
-**Current version:** v0.19.0 "Demo-ready"
+**Current version:** v0.20.0 "Polished"
 **Repository:** github.com/LuckydawgKEN/PoseStream (private)
 
 > **Note on versioning.** Development was continuous rather than tagged release
@@ -64,6 +64,7 @@ per-character rescaling.
 | v0.17.1 | Code review: eleven defects fixed | Both |
 | v0.18.0 | Application shell, side-by-side view, runtime BVH recording | Both |
 | v0.19.0 | Take preview, readable UI, countdowns and shortcuts, YBot avatar | Both |
+| v0.20.0 | Re-lock from the app, visual polish, studio scene | Both |
 
 ### v0.1.0 — Perception pipeline
 
@@ -460,6 +461,33 @@ stopped reading would have frozen the tracking; frames now go through a one-slot
 buffer and a separate sender thread, and under a consumer that never reads, no
 capture-loop call exceeded 10 ms. The camera-list query redirected the child's
 error stream without reading it, which could deadlock the menu; it is now drained.
+
+### v0.20.0 — Re-lock from the app, visual polish
+
+**Re-lock.** Subject lock re-acquisition was bound to the `L` key on the OpenCV
+preview window, which the application hides, so it had become unreachable. The
+application now sends one-line commands to the vision process over the existing
+preview connection -- TCP is full duplex -- so no new port is opened. A Re-lock
+button and the `L` key in the application use it. The vision process applies the
+same rule as before: it only locks onto a body that is genuinely present, never
+onto a pose inferred from low visibility.
+
+**A diagnostic defect found on the way.** When the application launches the
+vision process, its standard output is a pipe, and Python block-buffers a pipe.
+The process's own messages therefore never reached the application, while
+MediaPipe's unbuffered native warnings did. This affected more than re-lock: the
+camera-unavailable screen is designed to quote the vision process's last lines,
+and could never have shown the real reason. Output is now line-buffered.
+
+**Visual polish.** Rounded panels and buttons, soft shadows and gradient
+backdrops are generated at runtime from a signed-distance function, so there are
+no image assets to ship. The 3D side had used Unity's default sky and a flat
+grey plane, which read as an empty project beside a dark interface; it now uses
+a solid background matching the interface and a two-metre grid floor fading into
+fog. Restyling the floor first had no visible effect: the ground carried two
+materials on a single-submesh plane, so it was drawn twice and the untouched
+second material covered the first. All material slots are now restyled. The look
+is applied at runtime and can be switched off.
 
 ---
 

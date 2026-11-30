@@ -21,6 +21,16 @@ import time
 import socket
 import json
 
+# When the app launches us, stdout is a pipe, and Python block-buffers a pipe:
+# our own messages -- "re-locked", and above all WHY the camera failed -- sat in
+# a buffer and never reached the app, while MediaPipe's unbuffered C++ warnings
+# did. Line-buffer so each message arrives as it is printed.
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(line_buffering=True)
+    except Exception:
+        pass
+
 # ---- FAST PATH: list the cameras and exit ---------------------------------
 # The app calls this to fill its camera dropdown, so it has to answer in
 # milliseconds. It is handled HERE, before cv2 and mediapipe are imported,
@@ -560,6 +570,20 @@ try:
                         lock.force_lock((_pl2[L_SH].x, _pl2[L_SH].y),
                                         (_pl2[R_SH].x, _pl2[R_SH].y), now)
                         print("subject lock: re-locked onto current person")
+
+        # Re-lock requested by the app. Same rule as the L key: only lock onto a
+        # body that is really there (accepted, or rejected by the lock as someone
+        # else) -- never onto a pose MediaPipe hallucinated from low visibility.
+        if preview is not None:
+            for _cmd in preview.poll_commands():
+                if _cmd == "relock":
+                    _pl3 = flat(result.pose_landmarks) if result.pose_landmarks else None
+                    if (body_present or subject_ok is False) and _pl3:
+                        lock.force_lock((_pl3[L_SH].x, _pl3[L_SH].y),
+                                        (_pl3[R_SH].x, _pl3[R_SH].y), now)
+                        print("subject lock: re-locked onto current person (from the app)")
+                    else:
+                        print("subject lock: re-lock requested, but nobody is in frame")
 finally:
     if preview is not None:
         preview.close()

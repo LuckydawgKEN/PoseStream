@@ -43,7 +43,34 @@ public class CameraFeed : MonoBehaviour
     // ---- reader thread ----
     volatile bool running, connected;
     Thread thread;
-    TcpClient client;
+    volatile TcpClient client;
+    readonly object sendGate = new object();
+
+    /// <summary>
+    /// Send a one-line command to the vision process (for example "relock").
+    /// It travels on the same connection the frames arrive on -- TCP is full
+    /// duplex -- so no extra port is opened. Returns false when not connected.
+    /// </summary>
+    public bool SendCommand(string command)
+    {
+        var c = client;
+        if (!connected || c == null)
+        {
+            Debug.LogWarning("CameraFeed.SendCommand: not connected (connected=" + connected + ", client=" + (c != null) + ")");
+            return false;
+        }
+        try
+        {
+            var bytes = System.Text.Encoding.ASCII.GetBytes(command.Trim() + "\n");
+            lock (sendGate) c.GetStream().Write(bytes, 0, bytes.Length);
+            return true;
+        }
+        catch (Exception e)
+        {
+            Debug.LogWarning("CameraFeed.SendCommand failed: " + e.GetType().Name + ": " + e.Message);
+            return false;
+        }
+    }
     readonly object gate = new object();
     byte[] pending;                 // newest JPEG, waiting for the main thread
 

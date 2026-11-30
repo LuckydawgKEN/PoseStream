@@ -45,6 +45,8 @@ public class AppShell : MonoBehaviour
     [Range(2f, 10f)] public float countdownSeconds = 5f;
     [Tooltip("Beep each second of a countdown, so you know when it lands without watching the screen.")]
     public bool countdownBeeps = true;
+    [Tooltip("Dark studio look for the 3D side: background matching the UI and a grid floor that fades into it. Applied at runtime only; off = the scene's own sky and floor.")]
+    public bool studioLook = true;
 
     enum Phase { Menu, Starting, Live, Problem }
     Phase phase = Phase.Menu;
@@ -72,7 +74,7 @@ public class AppShell : MonoBehaviour
     AspectRatioFitter camFit;
     Text camPickStatus, startingBody, liveStatus, liveStats, problemHead, problemBody, recordLabel, savedText;
     Image statusDot;
-    Button calibrateBtn, recordBtn, menuPreviewBtn, livePreviewBtn;
+    Button calibrateBtn, recordBtn, menuPreviewBtn, livePreviewBtn, relockBtn;
     Text calibrateLabel, menuPreviewLabel, livePreviewLabel, avatarCaption;
     RectTransform camRow;
     readonly List<GameObject> camButtons = new List<GameObject>();
@@ -101,6 +103,7 @@ public class AppShell : MonoBehaviour
         if (recorder == null) recorder = Object.FindFirstObjectByType<PoseRecorder>();
         if (motion == null) motion = Object.FindFirstObjectByType<MotionRecorder>();
         if (sceneCamera == null) sceneCamera = Camera.main;
+        ApplyStudioLook();
 
         // We own the presentation now: silence the older debug overlays so they
         // cannot draw on top of this one.
@@ -190,6 +193,149 @@ public class AppShell : MonoBehaviour
         return img;
     }
 
+    // ---- shapes, generated at runtime: no sprite assets to ship or lose ----
+    static readonly Color BgTop    = new Color(0.078f, 0.094f, 0.130f, 1f);
+    static readonly Color BgBottom = new Color(0.031f, 0.038f, 0.054f, 1f);
+    static readonly Dictionary<long, Sprite> shapeCache = new Dictionary<long, Sprite>();
+
+    // Rounded rectangle as a 9-sliced sprite, from a signed-distance function.
+    // feather 1 = a crisp anti-aliased edge; a large feather = a soft shadow.
+    static Sprite RoundRect(int radius, int feather)
+    {
+        long key = ((long)radius << 16) | (long)feather;
+        Sprite cached;
+        if (shapeCache.TryGetValue(key, out cached) && cached != null) return cached;
+
+        int pad = radius + feather;
+        int n = pad * 2 + 2;
+        var tex = new Texture2D(n, n, TextureFormat.RGBA32, false);
+        tex.wrapMode = TextureWrapMode.Clamp;
+        tex.filterMode = FilterMode.Bilinear;
+        float c = n * 0.5f, half = c - feather;
+        var px = new Color32[n * n];
+        for (int y = 0; y < n; y++)
+            for (int x = 0; x < n; x++)
+            {
+                float qx = Mathf.Abs(x + 0.5f - c) - (half - radius);
+                float qy = Mathf.Abs(y + 0.5f - c) - (half - radius);
+                float d = new Vector2(Mathf.Max(qx, 0f), Mathf.Max(qy, 0f)).magnitude
+                        + Mathf.Min(Mathf.Max(qx, qy), 0f) - radius;
+                float u = Mathf.Clamp01((d + feather) / (2f * feather));
+                float a = 1f - u * u * (3f - 2f * u);
+                px[y * n + x] = new Color32(255, 255, 255, (byte)Mathf.RoundToInt(a * 255f));
+            }
+        tex.SetPixels32(px);
+        tex.Apply(false, true);
+        var s = Sprite.Create(tex, new Rect(0, 0, n, n), new Vector2(.5f, .5f), 100f, 0,
+                              SpriteMeshType.FullRect, new Vector4(pad, pad, pad, pad));
+        shapeCache[key] = s;
+        return s;
+    }
+
+    static Sprite Circle() { return RoundRect(64, 1); }
+
+    static Image Round(Image img, int radius)
+    {
+        img.sprite = RoundRect(radius, 1);
+        img.type = Image.Type.Sliced;
+        img.pixelsPerUnitMultiplier = 1f;
+        return img;
+    }
+
+    // Soft drop shadow: same rect as the target, grown by `spread`, nudged down,
+    // drawn just behind it. Call after the target has been placed.
+    Image ShadowBehind(Image target, int radius, int spread = 22, float alpha = 0.55f, float drop = 8f)
+    {
+        var sh = Panel(target.name + "Shadow", target.transform.parent, new Color(0f, 0f, 0f, alpha));
+        sh.raycastTarget = false;
+        sh.sprite = RoundRect(radius, spread);
+        sh.type = Image.Type.Sliced;
+        var s = RT(sh.gameObject);
+        var tr = RT(target.gameObject);
+        s.anchorMin = tr.anchorMin; s.anchorMax = tr.anchorMax; s.pivot = tr.pivot;
+        s.offsetMin = tr.offsetMin + new Vector2(-spread, -spread - drop);
+        s.offsetMax = tr.offsetMax + new Vector2(spread, spread - drop);
+        sh.transform.SetSiblingIndex(target.transform.GetSiblingIndex());
+        return sh;
+    }
+
+    static Sprite gradientSprite;
+    static void Backdrop(Image img)
+    {
+        if (gradientSprite == null)
+        {
+            var tex = new Texture2D(1, 128, TextureFormat.RGBA32, false);
+            tex.wrapMode = TextureWrapMode.Clamp;
+            for (int y = 0; y < 128; y++) tex.SetPixel(0, y, Color.Lerp(BgBottom, BgTop, y / 127f));
+            tex.Apply(false, true);
+            gradientSprite = Sprite.Create(tex, new Rect(0, 0, 1, 128), new Vector2(.5f, .5f), 100f);
+        }
+        img.sprite = gradientSprite;
+        img.type = Image.Type.Simple;
+        img.color = Color.white;
+    }
+
+    static Texture2D GridTexture()
+    {
+        const int n = 256;
+        var tex = new Texture2D(n, n, TextureFormat.RGBA32, true);
+        tex.wrapMode = TextureWrapMode.Repeat;
+        tex.filterMode = FilterMode.Trilinear;
+        tex.anisoLevel = 8;
+        var px = new Color32[n * n];
+        for (int y = 0; y < n; y++)
+            for (int x = 0; x < n; x++)
+            {
+                // thick lines: at 4-5 m from the camera a thin line is sub-pixel and
+                // mipmapping averages it away completely
+                byte v = (x < 10 || y < 10) ? (byte)255 : (byte)105;
+                px[y * n + x] = new Color32(v, v, v, 255);
+            }
+        tex.SetPixels32(px);
+        tex.Apply(true, true);
+        return tex;
+    }
+
+    // The 3D side used Unity's default sky and a flat grey plane, which looked
+    // like an empty project next to a dark UI. This gives it a studio look:
+    // a solid background matching the UI and a 1 m grid floor that fades into
+    // it. Runtime only -- the scene and its materials are not modified.
+    void ApplyStudioLook()
+    {
+        if (!studioLook || sceneCamera == null) return;
+        var bgc = new Color(0.075f, 0.090f, 0.120f, 1f);
+        sceneCamera.clearFlags = CameraClearFlags.SolidColor;
+        sceneCamera.backgroundColor = bgc;
+        RenderSettings.fog = true;
+        RenderSettings.fogMode = FogMode.Linear;
+        RenderSettings.fogColor = bgc;
+        RenderSettings.fogStartDistance = 5f;
+        RenderSettings.fogEndDistance = 15f;
+
+        var ground = GameObject.Find("Ground");
+        var rend = ground != null ? ground.GetComponent<Renderer>() : null;
+        if (rend == null) return;
+        // The Ground renderer carries TWO materials on a one-submesh plane, so
+        // Unity draws the floor twice and the second pass covers the first.
+        // Restyle every slot, or the untouched one is what you see.
+        float size = rend.bounds.size.x;
+        var grid = GridTexture();
+        var mats = rend.materials;                   // instances; the assets are untouched
+        foreach (var m in mats)
+        {
+            // Dark: the scene light has intensity 2, so the albedo ends up roughly
+            // doubled on screen. 0.30 came out as a light beige.
+            if (m.HasProperty("_BaseColor")) m.SetColor("_BaseColor", new Color(0.12f, 0.135f, 0.17f, 1f));
+            if (m.HasProperty("_BaseMap"))
+            {
+                m.SetTexture("_BaseMap", grid);
+                m.SetTextureScale("_BaseMap", new Vector2(size / 2f, size / 2f));   // 2 m squares
+            }
+            if (m.HasProperty("_Smoothness")) m.SetFloat("_Smoothness", 0.2f);
+        }
+        rend.materials = mats;
+    }
+
     Text Label(string name, Transform parent, string text, int size, Color c,
                TextAnchor align = TextAnchor.UpperLeft, FontStyle style = FontStyle.Normal)
     {
@@ -205,7 +351,7 @@ public class AppShell : MonoBehaviour
     Button Btn(string name, Transform parent, string text, Color face, Color faceHi,
                Color ink, int size, UnityEngine.Events.UnityAction onClick, out Text label)
     {
-        var img = Panel(name, parent, face);
+        var img = Round(Panel(name, parent, face), 10);
         var b = img.gameObject.AddComponent<Button>();
         b.targetGraphic = img;
         // Hover is handled by HoverTint (it swaps the image colour outright),
@@ -270,14 +416,20 @@ public class AppShell : MonoBehaviour
         srt.anchorMax = new Vector2(cameraSplit, 1f);
         srt.offsetMin = Vector2.zero; srt.offsetMax = Vector2.zero;
 
-        var card = Panel("Card", menuScreen.transform, Card);
-        Place(card.gameObject, new Vector2(cameraSplit * 0.5f, .5f), new Vector2(.5f, .5f), Vector2.zero, new Vector2(680, 720));
+        Backdrop(side);
 
-        var title = Label("Title", card.transform, "PoseStream", 64, Ink, TextAnchor.UpperCenter, FontStyle.Bold);
+        var card = Round(Panel("Card", menuScreen.transform, Card), 20);
+        Place(card.gameObject, new Vector2(cameraSplit * 0.5f, .5f), new Vector2(.5f, .5f), Vector2.zero, new Vector2(680, 720));
+        ShadowBehind(card, 20);
+
+        var title = Label("Title", card.transform, "Pose<color=#33A6FF>Stream</color>", 64, Ink, TextAnchor.UpperCenter, FontStyle.Bold);
+        title.supportRichText = true;
         Place(title.gameObject, new Vector2(.5f, 1f), new Vector2(.5f, 1f), new Vector2(0, -46), new Vector2(620, 76));
 
         var sub = Label("Sub", card.transform, "Markerless motion capture", 24, Muted, TextAnchor.UpperCenter);
         Place(sub.gameObject, new Vector2(.5f, 1f), new Vector2(.5f, 1f), new Vector2(0, -122), new Vector2(620, 30));
+        var rule = Round(Panel("Rule", card.transform, Accent), 2);
+        Place(rule.gameObject, new Vector2(.5f, 1f), new Vector2(.5f, 1f), new Vector2(0, -160), new Vector2(56, 4));
 
         var pick = Label("Pick", card.transform, "CHOOSE A CAMERA", 18, Muted, TextAnchor.UpperLeft, FontStyle.Bold);
         Place(pick.gameObject, new Vector2(0, 1f), new Vector2(0, 1f), new Vector2(48, -180), new Vector2(400, 22));
@@ -312,14 +464,18 @@ public class AppShell : MonoBehaviour
         var capBg = Panel("AvatarCaptionBg", menuScreen.transform, new Color(0.03f, 0.04f, 0.06f, 0.72f));
         Place(capBg.gameObject, new Vector2((1f + cameraSplit) * 0.5f, 0f), new Vector2(.5f, 0f),
               new Vector2(0, 20), new Vector2(720, 48));
+        Round(capBg, 22);
         avatarCaption = Label("AvatarCaption", capBg.transform, "", 21, Ink, TextAnchor.MiddleCenter);
         Fill(avatarCaption.gameObject, 12, 0, 12, 0);
     }
 
     void BuildStarting(Transform root)
     {
-        startingScreen = Panel("Starting", root, Bg).gameObject;
+        var sbg = Panel("Starting", root, Bg);
+        Backdrop(sbg);
+        startingScreen = sbg.gameObject;
         Fill(startingScreen);
+
 
         var t = Label("Title", startingScreen.transform, "Starting camera", 48, Ink, TextAnchor.LowerCenter, FontStyle.Bold);
         Place(t.gameObject, new Vector2(.5f, .5f), new Vector2(.5f, 0f), new Vector2(0, 30), new Vector2(900, 60));
@@ -335,24 +491,27 @@ public class AppShell : MonoBehaviour
     void BuildLive(Transform root)
     {
         // Same layout as the menu: everything you interact with lives in the
-        // LEFT column, and the avatar on the right is never covered. The HUD
-        // used to float top-right, where it sat on top of the avatar itself.
+        // LEFT column, and the avatar on the right is never covered.
         liveScreen = Node("Live", root);
         Fill(liveScreen);
 
-        const float HUD_H = 250f;
+        const float HUD_H = 270f;
 
-        var left = Panel("CamSide", liveScreen.transform, new Color(0.02f, 0.03f, 0.04f, 1f));
+        var left = Panel("CamSide", liveScreen.transform, Bg);
+        Backdrop(left);
         var lrt = RT(left.gameObject);
         lrt.anchorMin = new Vector2(0, 0);
         lrt.anchorMax = new Vector2(cameraSplit, 1);
         lrt.offsetMin = Vector2.zero; lrt.offsetMax = Vector2.zero;
 
-        var tag = Label("Tag", left.transform, "CAMERA  -  what the tracker sees", 18, Muted, TextAnchor.UpperLeft, FontStyle.Bold);
-        Place(tag.gameObject, new Vector2(0, 1f), new Vector2(0, 1f), new Vector2(20, -16), new Vector2(520, 24));
+        var tag = Label("Tag", left.transform, "CAMERA VIEW", 18, Ink, TextAnchor.UpperLeft, FontStyle.Bold);
+        Place(tag.gameObject, new Vector2(0, 1f), new Vector2(0, 1f), new Vector2(24, -16), new Vector2(300, 24));
+        var tagNote = Label("TagNote", left.transform, "what the tracker sees", 17, Muted, TextAnchor.UpperRight);
+        Place(tagNote.gameObject, new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(-24, -17), new Vector2(360, 24));
 
         // ---- camera feed: fills the space above the HUD, letterboxed ----
-        var feedArea = Node("FeedArea", left.transform);
+        var feedBg = Round(Panel("FeedArea", left.transform, new Color(0f, 0f, 0f, 0.35f)), 14);
+        var feedArea = feedBg.gameObject;
         Fill(feedArea, 12, HUD_H + 24, 12, 48);
 
         // Shown until the first frame arrives. An empty RawImage draws solid
@@ -361,7 +520,7 @@ public class AppShell : MonoBehaviour
         Fill(camWaiting.gameObject);
 
         var viewGO = Node("CamView", feedArea.transform);
-        Fill(viewGO);
+        Fill(viewGO, 6, 6, 6, 6);
         camView = viewGO.AddComponent<RawImage>();
         camView.color = Color.white;
         camView.enabled = false;            // until there is a texture
@@ -370,41 +529,48 @@ public class AppShell : MonoBehaviour
         camFit.aspectRatio = 16f / 9f;
 
         // ---- HUD: bottom of the left column ----
-        var hud = Panel("Hud", left.transform, Card);
+        var hud = Round(Panel("Hud", left.transform, Card), 16);
         var hrt = RT(hud.gameObject);
         hrt.anchorMin = new Vector2(0f, 0f);
         hrt.anchorMax = new Vector2(1f, 0f);
         hrt.pivot = new Vector2(.5f, 0f);
         hrt.offsetMin = new Vector2(12f, 12f);
         hrt.offsetMax = new Vector2(-12f, 12f + HUD_H);
+        ShadowBehind(hud, 16, 18, 0.5f, 6f);
 
         statusDot = Panel("Dot", hud.transform, Bad);
-        Place(statusDot.gameObject, new Vector2(0, 1f), new Vector2(0, 1f), new Vector2(24, -26), new Vector2(14, 14));
+        statusDot.sprite = Circle();
+        Place(statusDot.gameObject, new Vector2(0, 1f), new Vector2(0, 1f), new Vector2(24, -29), new Vector2(14, 14));
 
         liveStatus = Label("Status", hud.transform, "", 24, Ink, TextAnchor.UpperLeft, FontStyle.Bold);
-        Place(liveStatus.gameObject, new Vector2(0, 1f), new Vector2(0, 1f), new Vector2(48, -16), new Vector2(520, 32));
+        Place(liveStatus.gameObject, new Vector2(0, 1f), new Vector2(0, 1f), new Vector2(48, -20), new Vector2(400, 32));
+
+        // Secondary actions sit small on the status row, so the three things you
+        // do while performing get the big buttons.
+        Text ignore;
+        var stop = Btn("Stop", hud.transform, "Stop  [Esc]", Subtle, SubtleHi, Ink, 17, OnStop, out ignore);
+        Place(stop.gameObject, new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(-20, -16), new Vector2(150, 40));
+        relockBtn = Btn("Relock", hud.transform, "Re-lock  [L]", Subtle, SubtleHi, Ink, 17, OnRelock, out ignore);
+        Place(relockBtn.gameObject, new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(-180, -16), new Vector2(150, 40));
 
         liveStats = Label("Stats", hud.transform, "", 19, Muted);
         var srt = RT(liveStats.gameObject);
         srt.anchorMin = new Vector2(0, 1f); srt.anchorMax = new Vector2(1, 1f); srt.pivot = new Vector2(0, 1f);
-        srt.offsetMin = new Vector2(24, -104); srt.offsetMax = new Vector2(-24, -54);
+        srt.offsetMin = new Vector2(24, -114); srt.offsetMax = new Vector2(-24, -64);
 
-        // Four controls in one row, sharing the width evenly.
         var row = Node("Buttons", hud.transform);
         var rrt = RT(row);
         rrt.anchorMin = new Vector2(0, 1f); rrt.anchorMax = new Vector2(1, 1f); rrt.pivot = new Vector2(.5f, 1f);
-        rrt.offsetMin = new Vector2(24, -176); rrt.offsetMax = new Vector2(-24, -116);
+        rrt.offsetMin = new Vector2(24, -192); rrt.offsetMax = new Vector2(-24, -126);
         var hl = row.AddComponent<HorizontalLayoutGroup>();
-        hl.spacing = 10; hl.childControlWidth = true; hl.childControlHeight = true;
+        hl.spacing = 12; hl.childControlWidth = true; hl.childControlHeight = true;
         hl.childForceExpandWidth = true; hl.childForceExpandHeight = true;
 
-        calibrateBtn = Btn("Calibrate", row.transform, "Calibrate", Accent, AccentHi, Color.white, 20,
+        calibrateBtn = Btn("Calibrate", row.transform, "Calibrate  [C]", Accent, AccentHi, Color.white, 21,
                            OnCalibrate, out calibrateLabel);
-        recordBtn = Btn("Record", row.transform, "Record take", Subtle, SubtleHi, Ink, 18, OnRecord, out recordLabel);
-        livePreviewBtn = Btn("Preview", row.transform, "Preview take", Subtle, SubtleHi, Ink, 18,
+        recordBtn = Btn("Record", row.transform, "Record  [R]", Subtle, SubtleHi, Ink, 20, OnRecord, out recordLabel);
+        livePreviewBtn = Btn("Preview", row.transform, "Preview  [P]", Subtle, SubtleHi, Ink, 20,
                              OnPreview, out livePreviewLabel);
-        Text ignore;
-        var stop = Btn("Stop", row.transform, "Stop  [Esc]", Subtle, SubtleHi, Ink, 18, OnStop, out ignore);
 
         savedText = Label("Saved", hud.transform, "", 17, Good);
         var vrt = RT(savedText.gameObject);
@@ -412,13 +578,17 @@ public class AppShell : MonoBehaviour
         vrt.offsetMin = new Vector2(24, 10); vrt.offsetMax = new Vector2(-24, 64);
 
         // ---- countdown overlay: over the avatar side, readable from 2-3 m ----
-        var ov = Panel("Countdown", liveScreen.transform, new Color(0f, 0f, 0f, 0.45f));
+        var ov = Panel("Countdown", liveScreen.transform, new Color(0f, 0f, 0f, 0.28f));
         ov.raycastTarget = false;
         countdownOverlay = ov.gameObject;
         var ort = RT(countdownOverlay);
         ort.anchorMin = new Vector2(cameraSplit, 0f); ort.anchorMax = new Vector2(1f, 1f);
         ort.offsetMin = Vector2.zero; ort.offsetMax = Vector2.zero;
-        countdownNumber = Label("Number", countdownOverlay.transform, "", 300, Color.white, TextAnchor.MiddleCenter, FontStyle.Bold);
+        var disc = Panel("Disc", countdownOverlay.transform, new Color(0.03f, 0.04f, 0.06f, 0.80f));
+        disc.sprite = Circle();
+        disc.raycastTarget = false;
+        Place(disc.gameObject, new Vector2(.5f, .5f), new Vector2(.5f, .5f), new Vector2(0, 50), new Vector2(380, 380));
+        countdownNumber = Label("Number", countdownOverlay.transform, "", 240, Color.white, TextAnchor.MiddleCenter, FontStyle.Bold);
         countdownNumber.raycastTarget = false;
         Fill(countdownNumber.gameObject, 0, 140, 0, 40);
         countdownCaption = Label("Caption", countdownOverlay.transform, "", 34, Color.white, TextAnchor.LowerCenter, FontStyle.Bold);
@@ -426,24 +596,31 @@ public class AppShell : MonoBehaviour
         Place(countdownCaption.gameObject, new Vector2(.5f, 0f), new Vector2(.5f, 0f), new Vector2(0, 70), new Vector2(760, 90));
         countdownOverlay.SetActive(false);
 
-        // ---- REC badge: big and red, so you can see it is rolling ----
-        var badge = Panel("RecBadge", liveScreen.transform, new Color(0.78f, 0.10f, 0.13f, 0.95f));
+        // ---- REC badge: a red pill, big enough to see from across the room ----
+        var badge = Round(Panel("RecBadge", liveScreen.transform, new Color(0.78f, 0.10f, 0.13f, 0.95f)), 34);
         badge.raycastTarget = false;
-        Place(badge.gameObject, new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(-24, -24), new Vector2(280, 72));
-        recBadge = Label("Text", badge.transform, "", 34, Color.white, TextAnchor.MiddleCenter, FontStyle.Bold);
+        Place(badge.gameObject, new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(-24, -24), new Vector2(260, 68));
+        var rdot = Panel("Dot", badge.transform, Color.white);
+        rdot.sprite = Circle();
+        rdot.raycastTarget = false;
+        Place(rdot.gameObject, new Vector2(0f, .5f), new Vector2(0f, .5f), new Vector2(28, 0), new Vector2(18, 18));
+        recBadge = Label("Text", badge.transform, "", 32, Color.white, TextAnchor.MiddleLeft, FontStyle.Bold);
         recBadge.raycastTarget = false;
-        Fill(recBadge.gameObject);
+        Fill(recBadge.gameObject, 58, 0, 16, 0);
         recBadgeGO = badge.gameObject;
         recBadgeGO.SetActive(false);
     }
 
     void BuildProblem(Transform root)
     {
-        problemScreen = Panel("Problem", root, Bg).gameObject;
+        var pbg = Panel("Problem", root, Bg);
+        Backdrop(pbg);
+        problemScreen = pbg.gameObject;
         Fill(problemScreen);
 
-        var card = Panel("Card", problemScreen.transform, Card);
+        var card = Round(Panel("Card", problemScreen.transform, Card), 20);
         Place(card.gameObject, new Vector2(.5f, .5f), new Vector2(.5f, .5f), Vector2.zero, new Vector2(900, 620));
+        ShadowBehind(card, 20);
 
         problemHead = Label("Head", card.transform, "Camera unavailable", 44, Bad, TextAnchor.UpperLeft, FontStyle.Bold);
         Place(problemHead.gameObject, new Vector2(0, 1f), new Vector2(0, 1f), new Vector2(48, -40), new Vector2(800, 56));
@@ -566,6 +743,17 @@ public class AppShell : MonoBehaviour
         // then would bake a frame of the old take in as "standing still".
         if (motion != null) motion.StopPlayback();
         driver.RequestCalibration();
+    }
+
+    // Re-lock the subject onto whoever is in frame now. The vision process owns
+    // the lock; the request travels on the preview connection, because the
+    // OpenCV window (and its L key) is hidden when the app is in charge.
+    void OnRelock()
+    {
+        bool ok = feed != null && feed.SendCommand("relock");
+        savedNote = ok ? "Re-locking onto whoever is in frame now. The camera view shows LOCK: ON when it takes."
+                       : "Camera not connected, so there is nothing to re-lock.";
+        savedNoteAt = Time.unscaledTime;
     }
 
     /// <summary>Leaving the live view: never drop a take or leave a countdown armed.</summary>
@@ -714,6 +902,7 @@ public class AppShell : MonoBehaviour
                 if (kb.cKey.wasPressedThisFrame && calibrateBtn != null && calibrateBtn.interactable) OnCalibrate();
                 if (kb.rKey.wasPressedThisFrame && recordBtn != null && recordBtn.interactable) OnRecord();
                 if (kb.pKey.wasPressedThisFrame && livePreviewBtn != null && livePreviewBtn.interactable) OnPreview();
+                if (kb.lKey.wasPressedThisFrame && relockBtn != null && relockBtn.interactable) OnRelock();
             }
             else if (phase == Phase.Menu)
             {
@@ -851,6 +1040,8 @@ public class AppShell : MonoBehaviour
                            + "Driving: " + (parts.Trim().Length == 0 ? "nothing" : parts.Trim());
         }
 
+        if (relockBtn != null) relockBtn.interactable = feed != null && feed.Connected;
+
         if (calibrateBtn != null)
         {
             calibrateBtn.interactable = recv && cd <= 0f;
@@ -930,7 +1121,8 @@ public class AppShell : MonoBehaviour
             if (rec) savedText.text = "Recording " + motion.FrameCount + " frames...";
             else if (Time.unscaledTime - savedNoteAt < 12f) savedText.text = savedNote;
             else savedText.text = "";
-            savedText.color = savedNote.StartsWith("Saved") || rec ? Good : Warn;
+            bool problem = savedNote.StartsWith("Not") || savedNote.StartsWith("Cannot") || savedNote.StartsWith("Camera not");
+            savedText.color = rec ? Good : problem ? Warn : savedNote.StartsWith("Saved") ? Good : Muted;
         }
     }
 
