@@ -41,6 +41,10 @@ public class AppShell : MonoBehaviour
     [Range(5f, 60f)] public float startTimeout = 20f;
     [Tooltip("Fraction of the window the camera view occupies on the left.")]
     [Range(0.25f, 0.75f)] public float cameraSplit = 0.5f;
+    [Tooltip("Countdown before Calibrate captures and before Record starts. Long enough to walk from the keyboard back to where you perform.")]
+    [Range(2f, 10f)] public float countdownSeconds = 5f;
+    [Tooltip("Beep each second of a countdown, so you know when it lands without watching the screen.")]
+    public bool countdownBeeps = true;
 
     enum Phase { Menu, Starting, Live, Problem }
     Phase phase = Phase.Menu;
@@ -74,6 +78,20 @@ public class AppShell : MonoBehaviour
     readonly List<GameObject> camButtons = new List<GameObject>();
     bool camListShown;
 
+    // ---- countdowns ----
+    // You perform 2-3 m from the camera, so anything that needs a button press
+    // gives you time to walk back, and shows that time in numbers big enough to
+    // read from there. Calibrate used to fire after 3 s, announced in small HUD
+    // text, and every take started with you walking away from the keyboard.
+    GameObject countdownOverlay, recBadgeGO;
+    Text countdownNumber, countdownCaption, recBadge;
+    float recordAt = -1f;               // > 0 while a record countdown is running
+    float lastCd;                       // driver countdown last frame, to spot it finishing
+    float calibratedFlashAt = -999f;
+    int lastBeepSecond = -1;
+    AudioSource beeper;
+    AudioClip beepTick, beepGo;
+
     // ------------------------------------------------------------------ setup
     void Awake()
     {
@@ -91,11 +109,43 @@ public class AppShell : MonoBehaviour
         var legacy = Object.FindFirstObjectByType<AppUI>();
         if (legacy != null) legacy.enabled = false;
 
+        // The shell owns the countdown length, so Calibrate and Record agree.
+        if (driver != null) driver.calibrateCountdown = countdownSeconds;
+
+        // Beeps are generated, not loaded: no audio asset to ship or lose.
+        beeper = gameObject.AddComponent<AudioSource>();
+        beeper.playOnAwake = false;
+        beeper.spatialBlend = 0f;
+        beepTick = MakeBeep("tick", 880f, 0.09f);
+        beepGo = MakeBeep("go", 1320f, 0.25f);
+
         font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
         EnsureEventSystem();
         BuildUI();
         GoTo(Phase.Menu);
         if (vision != null) vision.BeginListCameras();
+    }
+
+    static AudioClip MakeBeep(string name, float freq, float seconds)
+    {
+        const int rate = 44100;
+        int n = (int)(rate * seconds);
+        var data = new float[n];
+        for (int i = 0; i < n; i++)
+        {
+            // short fade in and out, so the beep starts and ends without a click
+            float env = Mathf.Min(1f, i / (rate * 0.005f)) * Mathf.Min(1f, (n - i) / (rate * 0.03f));
+            data[i] = Mathf.Sin(2f * Mathf.PI * freq * i / rate) * 0.35f * env;
+        }
+        var clip = AudioClip.Create(name, n, 1, rate, false);
+        clip.SetData(data, 0);
+        return clip;
+    }
+
+    void Beep(bool go)
+    {
+        if (!countdownBeeps || beeper == null) return;
+        beeper.PlayOneShot(go ? beepGo : beepTick);
     }
 
     static void EnsureEventSystem()
@@ -354,12 +404,37 @@ public class AppShell : MonoBehaviour
         livePreviewBtn = Btn("Preview", row.transform, "Preview take", Subtle, SubtleHi, Ink, 18,
                              OnPreview, out livePreviewLabel);
         Text ignore;
-        var stop = Btn("Stop", row.transform, "Stop camera", Subtle, SubtleHi, Ink, 18, OnStop, out ignore);
+        var stop = Btn("Stop", row.transform, "Stop  [Esc]", Subtle, SubtleHi, Ink, 18, OnStop, out ignore);
 
         savedText = Label("Saved", hud.transform, "", 17, Good);
         var vrt = RT(savedText.gameObject);
         vrt.anchorMin = new Vector2(0, 0f); vrt.anchorMax = new Vector2(1, 0f); vrt.pivot = new Vector2(0, 0f);
         vrt.offsetMin = new Vector2(24, 10); vrt.offsetMax = new Vector2(-24, 64);
+
+        // ---- countdown overlay: over the avatar side, readable from 2-3 m ----
+        var ov = Panel("Countdown", liveScreen.transform, new Color(0f, 0f, 0f, 0.45f));
+        ov.raycastTarget = false;
+        countdownOverlay = ov.gameObject;
+        var ort = RT(countdownOverlay);
+        ort.anchorMin = new Vector2(cameraSplit, 0f); ort.anchorMax = new Vector2(1f, 1f);
+        ort.offsetMin = Vector2.zero; ort.offsetMax = Vector2.zero;
+        countdownNumber = Label("Number", countdownOverlay.transform, "", 300, Color.white, TextAnchor.MiddleCenter, FontStyle.Bold);
+        countdownNumber.raycastTarget = false;
+        Fill(countdownNumber.gameObject, 0, 140, 0, 40);
+        countdownCaption = Label("Caption", countdownOverlay.transform, "", 34, Color.white, TextAnchor.LowerCenter, FontStyle.Bold);
+        countdownCaption.raycastTarget = false;
+        Place(countdownCaption.gameObject, new Vector2(.5f, 0f), new Vector2(.5f, 0f), new Vector2(0, 70), new Vector2(760, 90));
+        countdownOverlay.SetActive(false);
+
+        // ---- REC badge: big and red, so you can see it is rolling ----
+        var badge = Panel("RecBadge", liveScreen.transform, new Color(0.78f, 0.10f, 0.13f, 0.95f));
+        badge.raycastTarget = false;
+        Place(badge.gameObject, new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(-24, -24), new Vector2(280, 72));
+        recBadge = Label("Text", badge.transform, "", 34, Color.white, TextAnchor.MiddleCenter, FontStyle.Bold);
+        recBadge.raycastTarget = false;
+        Fill(recBadge.gameObject);
+        recBadgeGO = badge.gameObject;
+        recBadgeGO.SetActive(false);
     }
 
     void BuildProblem(Transform root)
@@ -470,6 +545,7 @@ public class AppShell : MonoBehaviour
 
     void OnStop()
     {
+        EndCaptureSession();
         if (vision != null) vision.StopVision();
         GoTo(Phase.Menu);
         if (vision != null) vision.BeginListCameras();     // re-scan on the way back
@@ -477,17 +553,46 @@ public class AppShell : MonoBehaviour
 
     void OnBackToMenu()
     {
+        EndCaptureSession();
         if (vision != null) { vision.StopVision(); vision.BeginListCameras(); }
         GoTo(Phase.Menu);
     }
 
-    void OnCalibrate() { if (driver != null) driver.RequestCalibration(); }
+    void OnCalibrate()
+    {
+        if (driver == null) return;
+        // Calibration reads the CURRENT bone rotations as the rest pose. During a
+        // preview those are the replay's, written in LateUpdate -- calibrating
+        // then would bake a frame of the old take in as "standing still".
+        if (motion != null) motion.StopPlayback();
+        driver.RequestCalibration();
+    }
+
+    /// <summary>Leaving the live view: never drop a take or leave a countdown armed.</summary>
+    void EndCaptureSession()
+    {
+        recordAt = -1f;
+        if (motion != null && motion.IsRecording)
+        {
+            bool ok = motion.StopAndSave();
+            savedNote = ok ? "Saved  " + System.IO.Path.GetFileName(motion.LastSavePath) : "Not saved: " + motion.LastError;
+            savedNoteAt = Time.unscaledTime;
+        }
+    }
 
     void OnRecord()
     {
         // MotionRecorder, not PoseRecorder: this has to work in the shipped app,
         // and PoseRecorder's GameObjectRecorder only exists in the Editor.
         if (motion == null) { savedNote = "No recorder in the scene."; savedNoteAt = Time.unscaledTime; return; }
+
+        if (recordAt > 0f)                  // pressed again during the countdown: cancel
+        {
+            recordAt = -1f;
+            savedNote = "Recording cancelled.";
+            savedNoteAt = Time.unscaledTime;
+            return;
+        }
 
         if (motion.IsRecording)
         {
@@ -496,12 +601,16 @@ public class AppShell : MonoBehaviour
                 ? "Saved  " + System.IO.Path.GetFileName(motion.LastSavePath)
                   + "\nin " + System.IO.Path.GetDirectoryName(motion.LastSavePath)
                 : "Not saved: " + (motion.LastError ?? "unknown error");
+            savedNoteAt = Time.unscaledTime;
+            return;
         }
-        else
-        {
-            bool ok = motion.StartRecording();
-            savedNote = ok ? "" : "Cannot record: " + (motion.LastError ?? "unknown error");
-        }
+
+        // Count down first, so the take starts with you already in position
+        // instead of walking back from the keyboard.
+        motion.StopPlayback();
+        recordAt = Time.unscaledTime + countdownSeconds;
+        lastBeepSecond = -1;
+        savedNote = "Get into position...";
         savedNoteAt = Time.unscaledTime;
     }
 
@@ -548,6 +657,7 @@ public class AppShell : MonoBehaviour
     {
         problemTitle = head;
         problemBodyText = body;
+        EndCaptureSession();
         if (vision != null) vision.StopVision();
         GoTo(Phase.Problem);
     }
@@ -594,6 +704,23 @@ public class AppShell : MonoBehaviour
             else OnQuit();
         }
 
+        // C / R / P: so you can calibrate, record and preview without reaching
+        // for the mouse. Deliberately not Enter or Space -- those are the UI's
+        // Submit keys and would also fire whichever button last had focus.
+        if (kb != null)
+        {
+            if (phase == Phase.Live)
+            {
+                if (kb.cKey.wasPressedThisFrame && calibrateBtn != null && calibrateBtn.interactable) OnCalibrate();
+                if (kb.rKey.wasPressedThisFrame && recordBtn != null && recordBtn.interactable) OnRecord();
+                if (kb.pKey.wasPressedThisFrame && livePreviewBtn != null && livePreviewBtn.interactable) OnPreview();
+            }
+            else if (phase == Phase.Menu)
+            {
+                if (kb.pKey.wasPressedThisFrame && menuPreviewBtn != null && menuPreviewBtn.interactable) OnPreview();
+            }
+        }
+
         switch (phase)
         {
             case Phase.Menu:
@@ -628,7 +755,7 @@ public class AppShell : MonoBehaviour
         if (menuPreviewBtn != null) menuPreviewBtn.interactable = has || playing;
         if (menuPreviewLabel != null)
             menuPreviewLabel.text = playing ? "Stop preview"
-                                  : has ? "Preview last take  (" + motion.TakeLength.ToString("0.0") + "s)"
+                                  : has ? "Preview last take  (" + motion.TakeLength.ToString("0.0") + "s)   [P]"
                                   : "Preview  -  record a take first";
         if (avatarCaption != null)
             avatarCaption.text = playing
@@ -697,7 +824,7 @@ public class AppShell : MonoBehaviour
         string status; Color col;
         if (!recv) { status = "Waiting for you"; col = Warn; }
         else if (cd > 0f) { status = "Hold still - " + Mathf.CeilToInt(cd); col = Warn; }
-        else if (!cal) { status = "Ready - press Calibrate"; col = Warn; }
+        else if (!cal) { status = "Ready - press Calibrate  (C)"; col = Warn; }
         else { status = "Tracking you"; col = Good; }
 
         // A preview overrides the live pose (it writes in LateUpdate, after the
@@ -711,7 +838,7 @@ public class AppShell : MonoBehaviour
         if (livePreviewBtn != null)
             livePreviewBtn.interactable = motion != null && (motion.HasTake || playing) && !motion.IsRecording;
         if (livePreviewLabel != null)
-            livePreviewLabel.text = playing ? "Stop preview" : "Preview take";
+            livePreviewLabel.text = playing ? "Stop  [P]" : "Preview  [P]";
 
         if (liveStats != null)
         {
@@ -727,15 +854,65 @@ public class AppShell : MonoBehaviour
         if (calibrateBtn != null)
         {
             calibrateBtn.interactable = recv && cd <= 0f;
-            if (calibrateLabel != null) calibrateLabel.text = cal ? "Re-calibrate" : "Calibrate";
+            if (calibrateLabel != null) calibrateLabel.text = cal ? "Re-calibrate  [C]" : "Calibrate  [C]";
         }
 
         // Record is available in the BUILD too now, not just the Editor.
+        // Record countdown reached zero: start rolling.
+        if (recordAt > 0f && Time.unscaledTime >= recordAt)
+        {
+            recordAt = -1f;
+            if (motion != null && motion.StartRecording()) { Beep(true); savedNote = ""; }
+            else savedNote = "Cannot record: " + (motion != null ? motion.LastError : "no recorder");
+            savedNoteAt = Time.unscaledTime;
+        }
+
+        // Calibration countdown just finished while data was flowing: say so.
+        if (lastCd > 0f && cd <= 0f && recv) { calibratedFlashAt = Time.unscaledTime; Beep(true); }
+        lastCd = cd;
+
         bool rec = motion != null && motion.IsRecording;
+        bool counting = recordAt > 0f;
         if (recordLabel != null)
-            recordLabel.text = rec
-                ? "Save  (" + motion.RecordedSeconds.ToString("0.0") + "s)"
-                : "Record take";
+            recordLabel.text = rec ? "Save  " + motion.RecordedSeconds.ToString("0.0") + "s  [R]"
+                             : counting ? "Cancel  [R]"
+                             : "Record  [R]";
+
+        // ---- big countdown over the avatar ----
+        float remaining = 0f; string caption = null; Color numCol = Color.white;
+        if (cd > 0f) { remaining = cd; caption = "Stand like the avatar and hold still"; numCol = Warn; }
+        else if (counting) { remaining = recordAt - Time.unscaledTime; caption = "Recording starts in"; numCol = Bad; }
+        bool flash = Time.unscaledTime - calibratedFlashAt < 1.0f;
+
+        if (countdownOverlay != null)
+        {
+            bool show = remaining > 0f || flash;
+            if (countdownOverlay.activeSelf != show) countdownOverlay.SetActive(show);
+            if (remaining > 0f)
+            {
+                int secs = Mathf.CeilToInt(remaining);
+                countdownNumber.text = secs.ToString();
+                countdownNumber.color = numCol;
+                countdownCaption.text = caption;
+                if (secs != lastBeepSecond) { lastBeepSecond = secs; Beep(false); }
+            }
+            else
+            {
+                lastBeepSecond = -1;
+                if (flash)
+                {
+                    countdownNumber.text = "GO";
+                    countdownNumber.color = Good;
+                    countdownCaption.text = "Calibrated - move around";
+                }
+            }
+        }
+
+        if (recBadgeGO != null)
+        {
+            if (recBadgeGO.activeSelf != rec) recBadgeGO.SetActive(rec);
+            if (rec) recBadge.text = "REC  " + motion.RecordedSeconds.ToString("0.0") + "s";
+        }
         if (recordBtn != null)
         {
             var img = recordBtn.GetComponent<Image>();
