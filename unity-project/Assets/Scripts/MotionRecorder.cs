@@ -41,6 +41,9 @@ public class MotionRecorder : MonoBehaviour
     [Tooltip("Also write a CSV of world joint positions, for verifying the BVH or for analysis.")]
     public bool alsoWriteCsv = false;
 
+    [Tooltip("Frame rate of the exported BVH. The app samples every rendered frame -- often 100-300 fps, and it varies -- while tracking only updates at about 30 fps. Exporting at a fixed rate gives correct timing in Blender and files several times smaller.")]
+    [Range(10, 120)] public int exportFps = 30;
+
     public bool IsRecording { get; private set; }
     public float RecordedSeconds { get; private set; }
     public int FrameCount { get { return frames.Count; } }
@@ -70,7 +73,6 @@ public class MotionRecorder : MonoBehaviour
     }
 
     readonly List<Frame> frames = new List<Frame>();
-    float frameTimeSum;
 
     // ---- playback ----
     /// <summary>Is the last take currently replaying on the rig?</summary>
@@ -120,7 +122,6 @@ public class MotionRecorder : MonoBehaviour
         joints.Clear();
         frames.Clear();
         RecordedSeconds = 0f;
-        frameTimeSum = 0f;
         AddJoint(hips, -1);
 
         if (joints.Count < 2)
@@ -173,7 +174,6 @@ public class MotionRecorder : MonoBehaviour
         if (IsRecording)
         {
             RecordedSeconds += Time.deltaTime;
-            frameTimeSum += Time.deltaTime;
 
             var f = new Frame
             {
@@ -336,6 +336,40 @@ public class MotionRecorder : MonoBehaviour
 
     const float M_TO_CM = 100f;
 
+    /// <summary>
+    /// The take resampled to exportFps: one frame every 1/exportFps seconds,
+    /// interpolated between the two recorded frames around that instant (root
+    /// position lerped, rotations slerped). Uses the per-frame timestamps, so a
+    /// take recorded while the frame rate wandered still comes out evenly timed.
+    /// </summary>
+    List<Frame> Resampled()
+    {
+        var res = new List<Frame>();
+        if (frames.Count == 0) return res;
+        float t0 = frames[0].t, t1 = frames[frames.Count - 1].t;
+        int n = Mathf.FloorToInt((t1 - t0) * exportFps) + 1;
+        float step = 1f / exportFps;
+        int cur = 0;
+        for (int k = 0; k < n; k++)
+        {
+            float time = t0 + k * step;
+            while (cur < frames.Count - 2 && frames[cur + 1].t <= time) cur++;
+            var a = frames[cur];
+            var b = frames[Mathf.Min(cur + 1, frames.Count - 1)];
+            float span = b.t - a.t;
+            float u = span > 1e-6f ? Mathf.Clamp01((time - a.t) / span) : 0f;
+            var fr = new Frame
+            {
+                rootPos = Vector3.Lerp(a.rootPos, b.rootPos, u),
+                local = new Quaternion[joints.Count],
+                t = time,
+            };
+            for (int j = 0; j < joints.Count; j++) fr.local[j] = Quaternion.Slerp(a.local[j], b.local[j], u);
+            res.Add(fr);
+        }
+        return res;
+    }
+
     string BuildBvh()
     {
         var ci = CultureInfo.InvariantCulture;
@@ -344,14 +378,18 @@ public class MotionRecorder : MonoBehaviour
         sb.Append("HIERARCHY\n");
         WriteJoint(sb, 0, 0, ci);
 
-        float frameTime = frameTimeSum / Mathf.Max(1, frames.Count);
+        // BVH requires ONE constant frame time. Writing every rendered frame with
+        // their AVERAGE spacing gave files at 97-267 fps (varying per take) that
+        // Blender showed as barely moving: at its default 24 fps and 250-frame
+        // range it played the first second of the take, eleven times too slow.
+        var outFrames = Resampled();
         sb.Append("MOTION\n");
-        sb.Append("Frames: ").Append(frames.Count.ToString(ci)).Append('\n');
-        sb.Append("Frame Time: ").Append(frameTime.ToString("0.######", ci)).Append('\n');
+        sb.Append("Frames: ").Append(outFrames.Count.ToString(ci)).Append('\n');
+        sb.Append("Frame Time: ").Append((1f / exportFps).ToString("0.######", ci)).Append('\n');
 
-        for (int f = 0; f < frames.Count; f++)
+        for (int f = 0; f < outFrames.Count; f++)
         {
-            var fr = frames[f];
+            var fr = outFrames[f];
             Vector3 rp = ToBvh(fr.rootPos) * M_TO_CM;
             sb.Append(rp.x.ToString("0.####", ci)).Append(' ')
               .Append(rp.y.ToString("0.####", ci)).Append(' ')
@@ -431,9 +469,10 @@ public class MotionRecorder : MonoBehaviour
         // describes the same data the BVH was built from.
         var world = new Vector3[joints.Count];
         var rot = new Quaternion[joints.Count];
-        for (int f = 0; f < frames.Count; f++)
+        var outFrames = Resampled();        // same frames as the BVH, so they can be compared
+        for (int f = 0; f < outFrames.Count; f++)
         {
-            var fr = frames[f];
+            var fr = outFrames[f];
             for (int j = 0; j < joints.Count; j++)
             {
                 if (joints[j].parent < 0)
