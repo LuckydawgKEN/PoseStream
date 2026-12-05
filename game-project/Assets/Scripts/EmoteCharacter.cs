@@ -41,12 +41,16 @@ public class EmoteCharacter : MonoBehaviour
     [Header("Stock locomotion (not captured - see class comment)")]
     public AnimationClip idleClip;
     public AnimationClip walkClip;
+    public AnimationClip runClip;
 
     [Tooltip("The clip sitting in the controller's Emote state. Overriding is keyed on it, so it must be the same object the controller uses.")]
     public AnimationClip emotePlaceholder;
 
     [Header("Movement")]
     public float walkSpeed = 2.2f;
+    public float runSpeed = 5.0f;
+    [Tooltip("On: hold Shift to run, as most games do. Off: tap Shift to switch between walking and running.")]
+    public bool holdToRun = true;
     public float turnSmoothing = 0.08f;
     public float gravity = -18f;
 
@@ -58,12 +62,17 @@ public class EmoteCharacter : MonoBehaviour
 
     public string CurrentEmote { get; private set; }
     public bool IsEmoting { get { return emoteEndsAt > Time.time; } }
+    /// <summary>Running right now (for the HUD).</summary>
+    public bool IsRunning { get; private set; }
+    /// <summary>Is a run clip even available? Without one, Shift does nothing.</summary>
+    public bool CanRun { get { return runClip != null; } }
     public IReadOnlyList<Emote> Emotes { get { return emotes; } }
 
     Animator anim;
     CharacterController cc;
     AnimatorOverrideController overrides;
     float yaw, vSpeed, turnVel, emoteEndsAt;
+    bool runToggled;
     static readonly int SpeedHash = Animator.StringToHash("Speed");
     static readonly int EmoteHash = Animator.StringToHash("Emote");
 
@@ -125,6 +134,10 @@ public class EmoteCharacter : MonoBehaviour
     {
         // Standing still during an emote: a captured performance looks wrong
         // sliding across the floor, and the whole point is to watch it.
+        bool shift = Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift);
+        if (!holdToRun && (Input.GetKeyDown(KeyCode.LeftShift) || Input.GetKeyDown(KeyCode.RightShift)))
+            runToggled = !runToggled;
+
         Vector3 wish = Vector3.zero;
         if (!IsEmoting)
         {
@@ -135,6 +148,10 @@ public class EmoteCharacter : MonoBehaviour
             wish = Vector3.ClampMagnitude(fwd * v + right * h, 1f);
         }
 
+        // Only count as running when actually moving: a run clip playing on the
+        // spot because Shift is held looks broken.
+        IsRunning = CanRun && wish.sqrMagnitude > 0.001f && (holdToRun ? shift : runToggled);
+
         if (wish.sqrMagnitude > 0.001f)
         {
             float want = Mathf.Atan2(wish.x, wish.z) * Mathf.Rad2Deg;
@@ -142,10 +159,14 @@ public class EmoteCharacter : MonoBehaviour
             transform.rotation = Quaternion.Euler(0, y, 0);
         }
 
+        float speed = IsRunning ? runSpeed : walkSpeed;
         vSpeed = cc.isGrounded ? -1f : vSpeed + gravity * Time.deltaTime;
-        cc.Move((wish * walkSpeed + Vector3.up * vSpeed) * Time.deltaTime);
+        cc.Move((wish * speed + Vector3.up * vSpeed) * Time.deltaTime);
 
-        if (anim != null) anim.SetFloat(SpeedHash, wish.magnitude, 0.1f, Time.deltaTime);
+        // The blend tree is keyed 0 idle / 0.5 walk / 1 run, so a half value
+        // means walking regardless of how fast the character actually moves.
+        float target = wish.magnitude * (IsRunning ? 1f : 0.5f);
+        if (anim != null) anim.SetFloat(SpeedHash, target, 0.12f, Time.deltaTime);
     }
 
     void AimCamera()

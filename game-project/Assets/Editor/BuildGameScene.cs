@@ -44,18 +44,25 @@ public static class BuildGameScene
         var emotes = LoadClips(EmoteDir);
         var loco = LoadClips(LocoDir);
         AnimationClip idle = PickClip(loco, "idle") ?? LoadClips(CharDir).FirstOrDefault().Value;
-        AnimationClip walk = PickClip(loco, "walk") ?? PickClip(loco, "run");
-        log.AppendLine("emotes: " + emotes.Count + "   locomotion: " + loco.Count
-                       + "   idle=" + (idle ? idle.name : "none") + "  walk=" + (walk ? walk.name : "none"));
+        AnimationClip walk = PickClip(loco, "walk");
+        AnimationClip run = PickClip(loco, "run") ?? PickClip(loco, "jog") ?? PickClip(loco, "sprint");
+        if (walk == null) walk = run;          // only a run clip: use it for both
+        log.AppendLine("emotes: " + emotes.Count + "   locomotion: " + loco.Count);
+        // Every Mixamo FBX names its clip "mixamo.com", so log the source file
+        // instead -- otherwise there is no way to tell what got picked.
+        System.Func<AnimationClip, string> src = c =>
+            c == null ? "none" : Path.GetFileNameWithoutExtension(AssetDatabase.GetAssetPath(c));
+        log.AppendLine("  idle=" + src(idle) + "  walk=" + src(walk) + "  run=" + src(run));
 
         // Stock locomotion must loop; a capture is a performance and must not.
         SetLoop(idle, true);
         SetLoop(walk, true);
+        SetLoop(run, true);
         foreach (var kv in emotes) SetLoop(kv.Value, false);
 
         // ---- controller ------------------------------------------------------
         AnimationClip placeholder = emotes.Values.FirstOrDefault();
-        var ctrl = BuildController(idle, walk, placeholder);
+        var ctrl = BuildController(idle, walk, run, placeholder);
         log.AppendLine("controller: " + AssetDatabase.GetAssetPath(ctrl));
 
         // ---- scene -----------------------------------------------------------
@@ -110,7 +117,7 @@ public static class BuildGameScene
         cc.height = 1.7f; cc.radius = 0.28f; cc.center = new Vector3(0, 0.85f, 0);
 
         var ec = actor.AddComponent<EmoteCharacter>();
-        ec.idleClip = idle; ec.walkClip = walk; ec.cameraRig = camGo.transform;
+        ec.idleClip = idle; ec.walkClip = walk; ec.runClip = run; ec.cameraRig = camGo.transform;
         ec.emotePlaceholder = placeholder;
         ec.emotes = new List<EmoteCharacter.Emote>();
         var keys = new[] { KeyCode.Alpha1, KeyCode.Alpha2, KeyCode.Alpha3, KeyCode.Alpha4,
@@ -153,11 +160,23 @@ public static class BuildGameScene
         return map;
     }
 
+    /// <summary>
+    /// Shortest matching filename wins, so "Walking" is chosen over
+    /// "Start Walking" and "Stop Walking" -- those are transition clips, not
+    /// the loop a blend tree needs.
+    /// </summary>
     static AnimationClip PickClip(Dictionary<string, AnimationClip> map, string contains)
     {
+        AnimationClip best = null;
+        int bestLen = int.MaxValue;
         foreach (var kv in map)
-            if (kv.Key.ToLowerInvariant().Contains(contains)) return kv.Value;
-        return null;
+        {
+            string k = kv.Key.ToLowerInvariant();
+            if (!k.Contains(contains)) continue;
+            if (k.StartsWith("start") || k.StartsWith("stop")) continue;
+            if (k.Length < bestLen) { best = kv.Value; bestLen = k.Length; }
+        }
+        return best;
     }
 
     static void SetLoop(AnimationClip clip, bool loop)
@@ -174,7 +193,7 @@ public static class BuildGameScene
         if (changed) { imp.clipAnimations = anims; imp.SaveAndReimport(); }
     }
 
-    static AnimatorController BuildController(AnimationClip idle, AnimationClip walk, AnimationClip emoteSample)
+    static AnimatorController BuildController(AnimationClip idle, AnimationClip walk, AnimationClip run, AnimationClip emoteSample)
     {
         Directory.CreateDirectory("Assets/Scenes");
         if (File.Exists(CtrlPath)) AssetDatabase.DeleteAsset(CtrlPath);
@@ -185,18 +204,21 @@ public static class BuildGameScene
         var sm = ctrl.layers[0].stateMachine;
 
         var loco = sm.AddState("Locomotion");
-        if (walk != null && idle != null)
+        if (idle != null && (walk != null || run != null))
         {
-            // A 1D blend tree so walking speed follows the stick/keys.
+            // 1D blend tree keyed to Speed: 0 idle, 0.5 walk, 1 run. The
+            // character script sets Speed to half while walking and full while
+            // running, so Shift moves the blend rather than just the velocity.
             var tree = new BlendTree { name = "Loco", blendType = BlendTreeType.Simple1D, blendParameter = "Speed" };
             AssetDatabase.AddObjectToAsset(tree, ctrl);
             tree.AddChild(idle, 0f);
-            tree.AddChild(walk, 1f);
+            if (walk != null) tree.AddChild(walk, 0.5f);
+            if (run != null) tree.AddChild(run, 1f);
             loco.motion = tree;
         }
         else
         {
-            loco.motion = idle;      // no walk clip yet: idle only
+            loco.motion = idle;      // nothing to blend with yet
         }
 
         var emote = sm.AddState("Emote");

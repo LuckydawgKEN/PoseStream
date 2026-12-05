@@ -65,3 +65,7 @@ unity-project/Assets/_Recovery.meta
 # The demo game's build output and regenerable Unity folders
 game-project/Builds/
 PoseStreamGame/
+
+# Download staging for stock Mixamo clips. The copies that matter live in the
+# game project (mirrored as game-project/Assets/Locomotion/).
+Animations/
