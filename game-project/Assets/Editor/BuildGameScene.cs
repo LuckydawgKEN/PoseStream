@@ -28,6 +28,14 @@ public static class BuildGameScene
     /// <summary>Half-width of the playable area, in metres.</summary>
     const float ArenaHalf = 12f;
 
+    // Must match EmoteCharacter's defaults: the jump clip is time-scaled to the
+    // arc these produce, so if one changes the other has to follow.
+    const float JumpHeight = 1.1f;
+    const float JumpGravity = 18f;
+
+    /// <summary>Play the jump clip backwards. See the Jump state below.</summary>
+    const bool ReverseJump = false;
+
     [MenuItem("PoseStream/Build game scene")]
     public static void Build()
     {
@@ -154,6 +162,8 @@ public static class BuildGameScene
             log.AppendLine("  emote " + (i + 1) + ": " + kv.Key + "  " + kv.Value.length.ToString("0.0") + "s");
             i++;
         }
+
+        actor.AddComponent<JumpSelfTest>();   // inert without -selftest
 
         PlantFeet(actor, cc, idle);
 
@@ -307,20 +317,27 @@ public static class BuildGameScene
 
         if (jump != null)
         {
+            // The jump clip is 2.60s; the arc it has to cover is about 0.70s.
+            // Left at speed 1 only the first ~30% ever plays -- the crouch and
+            // launch, running while the character is already in the air, which
+            // is what made it look reversed. Scaling the clip to the measured
+            // air time plays the whole thing (crouch, launch, air, land) across
+            // the arc, in step with it.
+            //
+            // ReverseJump exists because reversal was the first thing tried; it
+            // is off because, once the clip is scaled, forward is the direction
+            // that matches the arc. Flip it to compare.
             var jumpState = sm.AddState("Jump");
-            jumpState.motion = jump;
-            // The clip reads backwards: it opens on the landing crouch and ends
-            // standing, so played forwards the character appears to land before
-            // it leaves the ground. Negative speed plays it end-to-start, which
-            // matches the arc. Only the animation is reversed -- the jump
-            // itself is driven by code and is untouched.
-            jumpState.speed = -1f;
+            var jumpMotion = ReverseJump ? (ClipTools.MakeReversed(jump) ?? jump) : jump;
+            jumpState.motion = jumpMotion;
+
+            float airTime = 2f * Mathf.Sqrt(2f * JumpHeight / JumpGravity);
+            jumpState.speed = Mathf.Clamp(jumpMotion.length / Mathf.Max(airTime, 0.05f), 0.1f, 8f);
 
             var toJump = loco.AddTransition(jumpState);
             toJump.AddCondition(AnimatorConditionMode.If, 0, "Jump");
             toJump.hasExitTime = false;
             toJump.duration = 0.06f;      // snappy: a slow blend reads as lag
-            toJump.offset = 1f;           // start at the clip's end, since it runs backwards
 
             // Leave on Airborne going false rather than on exit time, so a
             // short hop does not keep playing the clip's landing after the

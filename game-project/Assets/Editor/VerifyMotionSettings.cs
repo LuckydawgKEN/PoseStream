@@ -52,18 +52,27 @@ public static class VerifyMotionSettings
         var toJump = loco.transitions.FirstOrDefault(tr => tr.destinationState == jump);
         if (jump != null)
         {
-            sb.AppendLine("Jump speed      : " + jump.speed + "  (negative = plays backwards)");
-            sb.AppendLine("Jump entry offset: " + (toJump != null ? toJump.offset.ToString("0.00") : "none")
-                          + "  (must be ~1 so a reversed clip starts at its end)");
+            var jc = jump.motion as AnimationClip;
+            sb.AppendLine("Jump motion     : " + (jc == null ? "NULL" : jc.name + "  " + jc.length.ToString("0.00") + "s"
+                          + "  humanMotion=" + jc.humanMotion));
+            sb.AppendLine("Jump speed      : " + jump.speed.ToString("0.00") + "  (clip length / air time)");
+            sb.AppendLine("Jump entry offset: " + (toJump != null ? toJump.offset.ToString("0.00") : "none") + "  (must be 0)");
         }
         // A reversed state must have NO exit-time transition: starting at
         // normalized time 1.0 it is already past any threshold and would fire
         // on the first frame, skipping the animation entirely.
-        var timed = jump == null ? 0 : jump.transitions.Count(tr => tr.hasExitTime);
-        sb.AppendLine("Jump exit-time transitions: " + timed + "  (must be 0 while reversed)");
-        bool jumpOk = jump != null && jump.speed < 0f && toJump != null && toJump.offset > 0.9f && timed == 0;
+        var jumpClip = jump == null ? null : jump.motion as AnimationClip;
+        // The clip must be scaled so the whole of it plays within the arc,
+        // otherwise only the opening crouch is ever seen.
+        float air = ec == null ? 0f : 2f * Mathf.Sqrt(2f * ec.jumpHeight / Mathf.Abs(ec.gravity));
+        float played = jumpClip == null || jump.speed <= 0f ? 0f : air * jump.speed / jumpClip.length;
+        sb.AppendLine("air time        : " + air.ToString("0.00") + "s");
+        sb.AppendLine("fraction of clip played: " + played.ToString("0.00") + "  (want ~1.0)");
+        bool jumpOk = jump != null && jumpClip != null && jump.speed > 0f
+                      && toJump != null && toJump.offset < 0.01f
+                      && jumpClip.humanMotion && played > 0.85f && played < 1.15f;
         sb.AppendLine("RESULT : " + ((ok && !anim.applyRootMotion && jumpOk)
-            ? "PASS - no baked XZ/rotation, jump plays reversed" : "FAIL"));
+            ? "PASS - no baked XZ/rotation, whole jump clip plays across the arc" : "FAIL"));
         Debug.Log(sb.ToString());
         System.Console.WriteLine(sb.ToString());
     }

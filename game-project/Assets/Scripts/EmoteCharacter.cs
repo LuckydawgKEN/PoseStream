@@ -162,13 +162,7 @@ public class EmoteCharacter : MonoBehaviour
 
         // Jump. Grounded is read before Move() this frame, so it reflects where
         // the controller actually ended up last frame.
-        if (CanJump && !IsEmoting && cc.isGrounded && Input.GetKeyDown(KeyCode.Space))
-        {
-            // v from the wanted height, so the arc survives a change to either.
-            vSpeed = Mathf.Sqrt(2f * Mathf.Abs(gravity) * jumpHeight);
-            IsAirborne = true;
-            anim.SetTrigger(JumpHash);
-        }
+        if (Input.GetKeyDown(KeyCode.Space)) TryJump();
 
         if (wish.sqrMagnitude > 0.001f)
         {
@@ -189,6 +183,19 @@ public class EmoteCharacter : MonoBehaviour
         // means walking regardless of how fast the character actually moves.
         float target = wish.magnitude * (IsRunning ? 1f : 0.5f);
         if (anim != null) anim.SetFloat(SpeedHash, target, 0.12f, Time.deltaTime);
+    }
+
+    /// <summary>Jump if we can. Exposed so a self-test can fire it without input.</summary>
+    public bool TryJump()
+    {
+        if (!CanJump || IsEmoting || !cc.isGrounded) return false;
+        // v from the wanted height, so the arc survives a change to either.
+        vSpeed = Mathf.Sqrt(2f * Mathf.Abs(gravity) * jumpHeight);
+        IsAirborne = true;
+        anim.SetBool(AirborneHash, true);   // before the trigger, so the exit
+                                            // condition cannot be true on entry
+        anim.SetTrigger(JumpHash);
+        return true;
     }
 
     void AimCamera()
