@@ -60,10 +60,20 @@ public static class BuildGameScene
                        + "  jump=" + src(jump));
 
         // Stock locomotion must loop; a capture is a performance and must not.
+        // Configure EVERY clip in the folders, not only the ones wired up:
+        // an unconfigured spare (Start Walking, Stop Walking) is a trap for
+        // whoever wires it next, and costs nothing to set now.
         ConfigureClip(idle, true);
         ConfigureClip(walk, true);
         ConfigureClip(run, true);
         ConfigureClip(jump, false);   // a looping jump would never land
+        foreach (var kv in loco)
+        {
+            var c = kv.Value;
+            if (c == idle || c == walk || c == run || c == jump) continue;
+            // Spares are transition clips (start/stop); they are one-shots.
+            ConfigureClip(c, false);
+        }
         foreach (var kv in emotes) ConfigureClip(kv.Value, false);
 
         // ---- controller ------------------------------------------------------
@@ -226,19 +236,22 @@ public static class BuildGameScene
             anims[i].loopTime = loop;
             anims[i].loopPose = loop;
 
-            anims[i].lockRootRotation = true;
-            anims[i].keepOriginalOrientation = false;   // based upon body orientation
+            // Movement and turning come from code, and the Animator has
+            // applyRootMotion off, so horizontal travel and turn must stay AS
+            // root motion -- Unity then discards them and the body plays in
+            // place. Baking XZ into the pose instead makes the body oscillate
+            // around its centre of mass, which is the run "swaying left and
+            // right"; baking rotation does the same for turn.
+            anims[i].lockRootRotation = false;
+            anims[i].lockRootPositionXZ = false;
 
-            // Based Upon: Original, not Feet. Mixamo clips are authored with
-            // the feet on the ground, so keeping the authored height preserves
-            // the stride; "Feet" normalises to an average and drives the low
-            // point of a run 14 cm through the floor.
+            // Height is the exception: bake it, or the vertical bob of a walk
+            // is discarded with the rest of the root motion and the character
+            // glides. Based Upon Original keeps the authored height, so the
+            // feet stay where the animator put them.
             anims[i].lockRootHeightY = true;
             anims[i].keepOriginalPositionY = true;
             anims[i].heightFromFeet = false;
-
-            anims[i].lockRootPositionXZ = true;
-            anims[i].keepOriginalPositionXZ = false;    // based upon centre of mass
         }
         imp.clipAnimations = anims;
         imp.SaveAndReimport();
@@ -292,11 +305,18 @@ public static class BuildGameScene
         {
             var jumpState = sm.AddState("Jump");
             jumpState.motion = jump;
+            // The clip reads backwards: it opens on the landing crouch and ends
+            // standing, so played forwards the character appears to land before
+            // it leaves the ground. Negative speed plays it end-to-start, which
+            // matches the arc. Only the animation is reversed -- the jump
+            // itself is driven by code and is untouched.
+            jumpState.speed = -1f;
 
             var toJump = loco.AddTransition(jumpState);
             toJump.AddCondition(AnimatorConditionMode.If, 0, "Jump");
             toJump.hasExitTime = false;
             toJump.duration = 0.06f;      // snappy: a slow blend reads as lag
+            toJump.offset = 1f;           // start at the clip's end, since it runs backwards
 
             // Leave on Airborne going false rather than on exit time, so a
             // short hop does not keep playing the clip's landing after the
