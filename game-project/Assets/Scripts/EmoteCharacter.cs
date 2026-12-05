@@ -42,6 +42,7 @@ public class EmoteCharacter : MonoBehaviour
     public AnimationClip idleClip;
     public AnimationClip walkClip;
     public AnimationClip runClip;
+    public AnimationClip jumpClip;
 
     [Tooltip("The clip sitting in the controller's Emote state. Overriding is keyed on it, so it must be the same object the controller uses.")]
     public AnimationClip emotePlaceholder;
@@ -53,6 +54,8 @@ public class EmoteCharacter : MonoBehaviour
     public bool holdToRun = true;
     public float turnSmoothing = 0.08f;
     public float gravity = -18f;
+    [Tooltip("Peak height in metres. The launch speed is derived from this and gravity, so the arc stays right if either changes.")]
+    public float jumpHeight = 1.1f;
 
     [Header("Camera")]
     public Transform cameraRig;
@@ -66,6 +69,9 @@ public class EmoteCharacter : MonoBehaviour
     public bool IsRunning { get; private set; }
     /// <summary>Is a run clip even available? Without one, Shift does nothing.</summary>
     public bool CanRun { get { return runClip != null; } }
+    /// <summary>Is a jump clip available? Without one, Space does nothing.</summary>
+    public bool CanJump { get { return jumpClip != null; } }
+    public bool IsAirborne { get; private set; }
     public IReadOnlyList<Emote> Emotes { get { return emotes; } }
 
     Animator anim;
@@ -75,6 +81,8 @@ public class EmoteCharacter : MonoBehaviour
     bool runToggled;
     static readonly int SpeedHash = Animator.StringToHash("Speed");
     static readonly int EmoteHash = Animator.StringToHash("Emote");
+    static readonly int JumpHash = Animator.StringToHash("Jump");
+    static readonly int AirborneHash = Animator.StringToHash("Airborne");
 
     void Awake()
     {
@@ -152,6 +160,16 @@ public class EmoteCharacter : MonoBehaviour
         // spot because Shift is held looks broken.
         IsRunning = CanRun && wish.sqrMagnitude > 0.001f && (holdToRun ? shift : runToggled);
 
+        // Jump. Grounded is read before Move() this frame, so it reflects where
+        // the controller actually ended up last frame.
+        if (CanJump && !IsEmoting && cc.isGrounded && Input.GetKeyDown(KeyCode.Space))
+        {
+            // v from the wanted height, so the arc survives a change to either.
+            vSpeed = Mathf.Sqrt(2f * Mathf.Abs(gravity) * jumpHeight);
+            IsAirborne = true;
+            anim.SetTrigger(JumpHash);
+        }
+
         if (wish.sqrMagnitude > 0.001f)
         {
             float want = Mathf.Atan2(wish.x, wish.z) * Mathf.Rad2Deg;
@@ -160,8 +178,12 @@ public class EmoteCharacter : MonoBehaviour
         }
 
         float speed = IsRunning ? runSpeed : walkSpeed;
-        vSpeed = cc.isGrounded ? -1f : vSpeed + gravity * Time.deltaTime;
+        // -1 rather than 0 when grounded: a small downward bias keeps the
+        // controller in contact, otherwise isGrounded flickers on slopes.
+        if (cc.isGrounded && vSpeed <= 0f) { vSpeed = -1f; IsAirborne = false; }
+        else vSpeed += gravity * Time.deltaTime;
         cc.Move((wish * speed + Vector3.up * vSpeed) * Time.deltaTime);
+        if (anim != null) anim.SetBool(AirborneHash, IsAirborne);
 
         // The blend tree is keyed 0 idle / 0.5 walk / 1 run, so a half value
         // means walking regardless of how fast the character actually moves.

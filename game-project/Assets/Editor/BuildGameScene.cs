@@ -25,6 +25,9 @@ public static class BuildGameScene
     const string EmoteDir = "Assets/Emotes";
     const string LocoDir = "Assets/Locomotion";
 
+    /// <summary>Half-width of the playable area, in metres.</summary>
+    const float ArenaHalf = 12f;
+
     [MenuItem("PoseStream/Build game scene")]
     public static void Build()
     {
@@ -46,23 +49,26 @@ public static class BuildGameScene
         AnimationClip idle = PickClip(loco, "idle") ?? LoadClips(CharDir).FirstOrDefault().Value;
         AnimationClip walk = PickClip(loco, "walk");
         AnimationClip run = PickClip(loco, "run") ?? PickClip(loco, "jog") ?? PickClip(loco, "sprint");
+        AnimationClip jump = PickClip(loco, "jump");
         if (walk == null) walk = run;          // only a run clip: use it for both
         log.AppendLine("emotes: " + emotes.Count + "   locomotion: " + loco.Count);
         // Every Mixamo FBX names its clip "mixamo.com", so log the source file
         // instead -- otherwise there is no way to tell what got picked.
         System.Func<AnimationClip, string> src = c =>
             c == null ? "none" : Path.GetFileNameWithoutExtension(AssetDatabase.GetAssetPath(c));
-        log.AppendLine("  idle=" + src(idle) + "  walk=" + src(walk) + "  run=" + src(run));
+        log.AppendLine("  idle=" + src(idle) + "  walk=" + src(walk) + "  run=" + src(run)
+                       + "  jump=" + src(jump));
 
         // Stock locomotion must loop; a capture is a performance and must not.
         SetLoop(idle, true);
         SetLoop(walk, true);
         SetLoop(run, true);
+        SetLoop(jump, false);     // a looping jump would never land
         foreach (var kv in emotes) SetLoop(kv.Value, false);
 
         // ---- controller ------------------------------------------------------
         AnimationClip placeholder = emotes.Values.FirstOrDefault();
-        var ctrl = BuildController(idle, walk, run, placeholder);
+        var ctrl = BuildController(idle, walk, run, jump, placeholder);
         log.AppendLine("controller: " + AssetDatabase.GetAssetPath(ctrl));
 
         // ---- scene -----------------------------------------------------------
@@ -96,7 +102,8 @@ public static class BuildGameScene
 
         var floor = GameObject.CreatePrimitive(PrimitiveType.Plane);
         floor.name = "Floor";
-        floor.transform.localScale = new Vector3(6, 1, 6);
+        // A Unity plane is 10 m across at scale 1, so this matches the arena.
+        floor.transform.localScale = new Vector3(ArenaHalf * 2f / 10f, 1, ArenaHalf * 2f / 10f);
         var mat = new Material(Shader.Find("Standard"));
         mat.color = new Color(0.17f, 0.19f, 0.24f);
         mat.SetFloat("_Glossiness", 0.15f);
@@ -104,6 +111,8 @@ public static class BuildGameScene
         mat.mainTextureScale = new Vector2(30, 30);
         AssetDatabase.CreateAsset(mat, "Assets/Scenes/Floor.mat");
         floor.GetComponent<Renderer>().sharedMaterial = mat;
+
+        BuildBarriers(ArenaHalf);
 
         var actor = (GameObject)PrefabUtility.InstantiatePrefab(charPrefab);
         actor.name = "Player";
@@ -117,7 +126,8 @@ public static class BuildGameScene
         cc.height = 1.7f; cc.radius = 0.28f; cc.center = new Vector3(0, 0.85f, 0);
 
         var ec = actor.AddComponent<EmoteCharacter>();
-        ec.idleClip = idle; ec.walkClip = walk; ec.runClip = run; ec.cameraRig = camGo.transform;
+        ec.idleClip = idle; ec.walkClip = walk; ec.runClip = run; ec.jumpClip = jump;
+        ec.cameraRig = camGo.transform;
         ec.emotePlaceholder = placeholder;
         ec.emotes = new List<EmoteCharacter.Emote>();
         var keys = new[] { KeyCode.Alpha1, KeyCode.Alpha2, KeyCode.Alpha3, KeyCode.Alpha4,
@@ -193,13 +203,15 @@ public static class BuildGameScene
         if (changed) { imp.clipAnimations = anims; imp.SaveAndReimport(); }
     }
 
-    static AnimatorController BuildController(AnimationClip idle, AnimationClip walk, AnimationClip run, AnimationClip emoteSample)
+    static AnimatorController BuildController(AnimationClip idle, AnimationClip walk, AnimationClip run, AnimationClip jump, AnimationClip emoteSample)
     {
         Directory.CreateDirectory("Assets/Scenes");
         if (File.Exists(CtrlPath)) AssetDatabase.DeleteAsset(CtrlPath);
         var ctrl = AnimatorController.CreateAnimatorControllerAtPath(CtrlPath);
         ctrl.AddParameter("Speed", AnimatorControllerParameterType.Float);
         ctrl.AddParameter("Emote", AnimatorControllerParameterType.Trigger);
+        ctrl.AddParameter("Jump", AnimatorControllerParameterType.Trigger);
+        ctrl.AddParameter("Airborne", AnimatorControllerParameterType.Bool);
 
         var sm = ctrl.layers[0].stateMachine;
 
@@ -235,9 +247,85 @@ public static class BuildGameScene
         back.exitTime = 0.92f;       // blend out before the capture's last frame
         back.duration = 0.18f;
 
+        if (jump != null)
+        {
+            var jumpState = sm.AddState("Jump");
+            jumpState.motion = jump;
+
+            var toJump = loco.AddTransition(jumpState);
+            toJump.AddCondition(AnimatorConditionMode.If, 0, "Jump");
+            toJump.hasExitTime = false;
+            toJump.duration = 0.06f;      // snappy: a slow blend reads as lag
+
+            // Leave on Airborne going false rather than on exit time, so a
+            // short hop does not keep playing the clip's landing after the
+            // character is already standing.
+            var land = jumpState.AddTransition(loco);
+            land.AddCondition(AnimatorConditionMode.IfNot, 0, "Airborne");
+            land.hasExitTime = false;
+            land.duration = 0.15f;
+
+            // Belt and braces: if Airborne somehow sticks, the clip still ends.
+            var landTimeout = jumpState.AddTransition(loco);
+            landTimeout.hasExitTime = true;
+            landTimeout.exitTime = 0.95f;
+            landTimeout.duration = 0.15f;
+        }
+
         EditorUtility.SetDirty(ctrl);
         AssetDatabase.SaveAssets();
         return ctrl;
+    }
+
+    /// <summary>
+    /// Walls round the arena so the character cannot walk off the stage.
+    ///
+    /// Each side is a short visible wall with a much taller invisible collider
+    /// above it: the wall reads as a boundary without blocking the view of the
+    /// character, and the tall collider stops a jump clearing it (the jump
+    /// peaks at about 1.1 m, so a 1.2 m wall alone would be escapable).
+    /// </summary>
+    static void BuildBarriers(float half)
+    {
+        var root = new GameObject("Barriers");
+        var mat = new Material(Shader.Find("Standard"));
+        mat.color = new Color(0.12f, 0.15f, 0.21f);
+        mat.SetFloat("_Glossiness", 0.35f);
+        AssetDatabase.CreateAsset(mat, "Assets/Scenes/Barrier.mat");
+
+        const float visibleHeight = 1.0f;
+        const float thickness = 0.4f;
+        const float blockHeight = 6f;      // invisible part, too tall to jump
+
+        var sides = new[]
+        {
+            new { pos = new Vector3(0, 0, half), size = new Vector3(half * 2f + thickness, 1f, thickness) },
+            new { pos = new Vector3(0, 0, -half), size = new Vector3(half * 2f + thickness, 1f, thickness) },
+            new { pos = new Vector3(half, 0, 0), size = new Vector3(thickness, 1f, half * 2f + thickness) },
+            new { pos = new Vector3(-half, 0, 0), size = new Vector3(thickness, 1f, half * 2f + thickness) },
+        };
+
+        int i = 0;
+        foreach (var s in sides)
+        {
+            var side = new GameObject("Barrier" + (++i));
+            side.transform.SetParent(root.transform);
+            side.transform.position = s.pos;
+
+            // The collider: tall, invisible, covers the whole wall.
+            var box = side.AddComponent<BoxCollider>();
+            box.size = new Vector3(s.size.x, blockHeight, s.size.z);
+            box.center = new Vector3(0, blockHeight * 0.5f, 0);
+
+            // The visible part: a short wall at the bottom.
+            var vis = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            vis.name = "Visible";
+            Object.DestroyImmediate(vis.GetComponent<BoxCollider>());  // the parent has it
+            vis.transform.SetParent(side.transform, false);
+            vis.transform.localScale = new Vector3(s.size.x, visibleHeight, s.size.z);
+            vis.transform.localPosition = new Vector3(0, visibleHeight * 0.5f, 0);
+            vis.GetComponent<Renderer>().sharedMaterial = mat;
+        }
     }
 
     static Texture2D GridTexture()

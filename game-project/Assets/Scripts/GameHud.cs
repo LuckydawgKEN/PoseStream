@@ -120,7 +120,8 @@ public class GameHud : MonoBehaviour
         Place(c1.gameObject, new Vector2(0, 1), new Vector2(0, 1), new Vector2(22, -20), new Vector2(360, 24));
         var c2 = Label("C2", ctrl.transform, "Right-drag  orbit      Esc  cancel", 17, Muted, TextAnchor.UpperLeft);
         Place(c2.gameObject, new Vector2(0, 1), new Vector2(0, 1), new Vector2(22, -48), new Vector2(360, 24));
-        var c3 = Label("C3", ctrl.transform, "Number keys  play an emote", 17, Muted, TextAnchor.UpperLeft);
+        string jumpHint = (character != null && character.CanJump) ? "Space  jump      " : "";
+        var c3 = Label("C3", ctrl.transform, jumpHint + "Number keys  emote", 17, Muted, TextAnchor.UpperLeft);
         Place(c3.gameObject, new Vector2(0, 1), new Vector2(0, 1), new Vector2(22, -72), new Vector2(360, 24));
 
         // ---- caption, bottom centre: only while an emote plays ----
