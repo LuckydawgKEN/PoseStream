@@ -61,3 +61,7 @@ python/dist/
 # when the editor is killed mid-edit, and 0.unity was committed by accident.
 unity-project/Assets/_Recovery/
 unity-project/Assets/_Recovery.meta
+
+# The demo game's build output and regenerable Unity folders
+game-project/Builds/
+PoseStreamGame/
