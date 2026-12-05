@@ -60,11 +60,11 @@ public static class BuildGameScene
                        + "  jump=" + src(jump));
 
         // Stock locomotion must loop; a capture is a performance and must not.
-        SetLoop(idle, true);
-        SetLoop(walk, true);
-        SetLoop(run, true);
-        SetLoop(jump, false);     // a looping jump would never land
-        foreach (var kv in emotes) SetLoop(kv.Value, false);
+        ConfigureClip(idle, true);
+        ConfigureClip(walk, true);
+        ConfigureClip(run, true);
+        ConfigureClip(jump, false);   // a looping jump would never land
+        foreach (var kv in emotes) ConfigureClip(kv.Value, false);
 
         // ---- controller ------------------------------------------------------
         AnimationClip placeholder = emotes.Values.FirstOrDefault();
@@ -124,6 +124,10 @@ public static class BuildGameScene
 
         var cc = actor.AddComponent<CharacterController>();
         cc.height = 1.7f; cc.radius = 0.28f; cc.center = new Vector3(0, 0.85f, 0);
+        // Unity's default 0.08 skin width leaves a visible gap under the feet.
+        // 10% of the radius is the documented guidance and is small enough not to see.
+        cc.skinWidth = 0.028f;
+        cc.stepOffset = 0.3f;
 
         var ec = actor.AddComponent<EmoteCharacter>();
         ec.idleClip = idle; ec.walkClip = walk; ec.runClip = run; ec.jumpClip = jump;
@@ -140,6 +144,8 @@ public static class BuildGameScene
             log.AppendLine("  emote " + (i + 1) + ": " + kv.Key + "  " + kv.Value.length.ToString("0.0") + "s");
             i++;
         }
+
+        PlantFeet(actor, cc, idle);
 
         var hud = new GameObject("HUD").AddComponent<GameHud>();
         hud.character = ec;
@@ -189,18 +195,53 @@ public static class BuildGameScene
         return best;
     }
 
-    static void SetLoop(AnimationClip clip, bool loop)
+    /// <summary>
+    /// Import settings every clip needs here, and why.
+    ///
+    ///   loopPose           a looping cycle whose first and last frames differ
+    ///                      snaps once per loop -- this is the leg snap
+    ///   lockRootHeightY    without it the clip's own root height is applied on
+    ///                      top of the character controller, so the character
+    ///                      floats; "based upon feet" plants it on the floor
+    ///   lockRootPositionXZ movement is driven by code, so the clip must not
+    ///                      also translate the character
+    ///   lockRootRotation   likewise for turning
+    ///
+    /// Reads clipAnimations and falls back to defaultClipAnimations: once an
+    /// override exists, the defaults are no longer what the importer applies.
+    /// </summary>
+    static void ConfigureClip(AnimationClip clip, bool loop)
     {
         if (clip == null) return;
         string path = AssetDatabase.GetAssetPath(clip);
         var imp = AssetImporter.GetAtPath(path) as ModelImporter;
         if (imp == null) return;
-        var anims = imp.defaultClipAnimations;
+
+        var anims = imp.clipAnimations;
+        if (anims == null || anims.Length == 0) anims = imp.defaultClipAnimations;
         if (anims == null || anims.Length == 0) return;
-        bool changed = false;
+
         for (int i = 0; i < anims.Length; i++)
-            if (anims[i].loopTime != loop) { anims[i].loopTime = loop; changed = true; }
-        if (changed) { imp.clipAnimations = anims; imp.SaveAndReimport(); }
+        {
+            anims[i].loopTime = loop;
+            anims[i].loopPose = loop;
+
+            anims[i].lockRootRotation = true;
+            anims[i].keepOriginalOrientation = false;   // based upon body orientation
+
+            // Based Upon: Original, not Feet. Mixamo clips are authored with
+            // the feet on the ground, so keeping the authored height preserves
+            // the stride; "Feet" normalises to an average and drives the low
+            // point of a run 14 cm through the floor.
+            anims[i].lockRootHeightY = true;
+            anims[i].keepOriginalPositionY = true;
+            anims[i].heightFromFeet = false;
+
+            anims[i].lockRootPositionXZ = true;
+            anims[i].keepOriginalPositionXZ = false;    // based upon centre of mass
+        }
+        imp.clipAnimations = anims;
+        imp.SaveAndReimport();
     }
 
     static AnimatorController BuildController(AnimationClip idle, AnimationClip walk, AnimationClip run, AnimationClip jump, AnimationClip emoteSample)
@@ -326,6 +367,52 @@ public static class BuildGameScene
             vis.transform.localPosition = new Vector3(0, visibleHeight * 0.5f, 0);
             vis.GetComponent<Renderer>().sharedMaterial = mat;
         }
+    }
+
+    /// <summary>
+    /// Puts the soles on the floor.
+    ///
+    /// Two things lift a character off the ground and neither is obvious:
+    /// CharacterController rests its capsule skinWidth above the surface, and
+    /// a clip's idle pose rarely puts the feet exactly at the rig's origin.
+    /// Rather than guess a magic number, sample the idle clip, measure the
+    /// lowest rendered vertex, and move the capsule by exactly that much.
+    ///
+    /// The measurement must come from BakeMesh. SkinnedMeshRenderer.bounds
+    /// reports the bind pose no matter what pose is sampled, which silently
+    /// returns the same number for every clip -- it measures the model, not
+    /// the pose. And it has to be the sole of the shoe, not the toe joint,
+    /// because the sole is what you see hovering.
+    /// </summary>
+    static void PlantFeet(GameObject actor, CharacterController cc, AnimationClip idle)
+    {
+        if (idle == null) return;
+        var skins = actor.GetComponentsInChildren<SkinnedMeshRenderer>();
+        if (skins.Length == 0) return;
+
+        float sole = float.MaxValue;
+        var baked = new Mesh();
+        AnimationMode.StartAnimationMode();
+        for (int i = 0; i < 6; i++)
+        {
+            AnimationMode.BeginSampling();
+            AnimationMode.SampleAnimationClip(actor, idle, idle.length * i / 6f);
+            AnimationMode.EndSampling();
+            foreach (var s in skins)
+            {
+                s.BakeMesh(baked, true);
+                var m = s.transform.localToWorldMatrix;
+                foreach (var v in baked.vertices)
+                    sole = Mathf.Min(sole, m.MultiplyPoint3x4(v).y);
+            }
+        }
+        AnimationMode.StopAnimationMode();
+        Object.DestroyImmediate(baked);
+
+        float offset = sole - actor.transform.position.y;   // + hovering, - sunk
+        cc.center = new Vector3(cc.center.x, cc.height * 0.5f + cc.skinWidth + offset, cc.center.z);
+        Debug.Log("PlantFeet: sole sits " + (offset * 100f).ToString("0.0")
+                  + " cm above the origin at idle; capsule centre y = " + cc.center.y.ToString("0.000"));
     }
 
     static Texture2D GridTexture()
