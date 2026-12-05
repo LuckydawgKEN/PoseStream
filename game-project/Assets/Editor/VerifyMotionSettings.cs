@@ -31,7 +31,8 @@ public static class VerifyMotionSettings
                 if (set == null || set.Length == 0) set = imp.defaultClipAnimations;
                 foreach (var c in set)
                 {
-                    bool good = !c.lockRootPositionXZ && !c.lockRootRotation && c.lockRootHeightY;
+                    // XZ unbaked (no sway), rotation baked (no lean), Y baked (no glide)
+                    bool good = !c.lockRootPositionXZ && c.lockRootRotation && c.lockRootHeightY;
                     ok &= good;
                     sb.AppendLine(string.Format("  {0,-16} bakeXZ={1,-5} bakeRot={2,-5} bakeY={3,-5} loopPose={4,-5} {5}",
                         Path.GetFileNameWithoutExtension(p), c.lockRootPositionXZ, c.lockRootRotation,
@@ -55,7 +56,12 @@ public static class VerifyMotionSettings
             sb.AppendLine("Jump entry offset: " + (toJump != null ? toJump.offset.ToString("0.00") : "none")
                           + "  (must be ~1 so a reversed clip starts at its end)");
         }
-        bool jumpOk = jump != null && jump.speed < 0f && toJump != null && toJump.offset > 0.9f;
+        // A reversed state must have NO exit-time transition: starting at
+        // normalized time 1.0 it is already past any threshold and would fire
+        // on the first frame, skipping the animation entirely.
+        var timed = jump == null ? 0 : jump.transitions.Count(tr => tr.hasExitTime);
+        sb.AppendLine("Jump exit-time transitions: " + timed + "  (must be 0 while reversed)");
+        bool jumpOk = jump != null && jump.speed < 0f && toJump != null && toJump.offset > 0.9f && timed == 0;
         sb.AppendLine("RESULT : " + ((ok && !anim.applyRootMotion && jumpOk)
             ? "PASS - no baked XZ/rotation, jump plays reversed" : "FAIL"));
         Debug.Log(sb.ToString());

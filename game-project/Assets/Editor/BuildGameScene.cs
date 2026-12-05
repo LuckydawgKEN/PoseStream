@@ -236,14 +236,18 @@ public static class BuildGameScene
             anims[i].loopTime = loop;
             anims[i].loopPose = loop;
 
-            // Movement and turning come from code, and the Animator has
-            // applyRootMotion off, so horizontal travel and turn must stay AS
-            // root motion -- Unity then discards them and the body plays in
-            // place. Baking XZ into the pose instead makes the body oscillate
-            // around its centre of mass, which is the run "swaying left and
-            // right"; baking rotation does the same for turn.
-            anims[i].lockRootRotation = false;
+            // Horizontal travel must stay AS root motion: applyRootMotion is
+            // off, so Unity discards it and the body plays in place. Baking XZ
+            // into the pose instead makes the body oscillate around its centre
+            // of mass every stride -- that was the run swaying left and right.
             anims[i].lockRootPositionXZ = false;
+
+            // Rotation is the opposite: it must be BAKED. Left as root motion
+            // it is discarded along with the travel, and whatever orientation
+            // the clip was authored with stays in the pose -- the character
+            // then walks leaning. Based Upon Body Orientation squares it up.
+            anims[i].lockRootRotation = true;
+            anims[i].keepOriginalOrientation = false;
 
             // Height is the exception: bake it, or the vertical bob of a walk
             // is discarded with the rest of the root motion and the character
@@ -326,11 +330,12 @@ public static class BuildGameScene
             land.hasExitTime = false;
             land.duration = 0.15f;
 
-            // Belt and braces: if Airborne somehow sticks, the clip still ends.
-            var landTimeout = jumpState.AddTransition(loco);
-            landTimeout.hasExitTime = true;
-            landTimeout.exitTime = 0.95f;
-            landTimeout.duration = 0.15f;
+            // No exit-time fallback here. The clip runs BACKWARDS from
+            // normalized time 1.0, so any hasExitTime transition is already
+            // past its threshold on the first frame and fires instantly --
+            // which looked like the jump animation had been removed. Landing
+            // is driven by the Airborne bool, which the character script
+            // clears the moment the controller touches the ground.
         }
 
         EditorUtility.SetDirty(ctrl);
