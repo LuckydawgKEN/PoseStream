@@ -57,6 +57,7 @@ from one_euro import OneEuroFilter          # our jitter filter (same folder)
 from camera import open_camera, FrameGrabber  # camera picker + threaded grab
 from subject_lock import SubjectLock        # keeps the skeleton on ONE person
 from preview_server import PreviewServer    # hands the view to the Unity app
+from hand_tracker import HandTracker        # pose-guided hand crops (see hand_tracker.py)
 
 # ---- add src/ to import path so `from one_euro import ...` works anywhere ----
 # (kept simple: we run from the project, and src is the working import root)
@@ -76,12 +77,12 @@ for _a in sys.argv[1:]:
     if _skip_next:
         _skip_next = False
         continue
-    if _a == "--parent":
+    if _a in ("--parent", "--video", "--seconds"):
         _skip_next = True
         continue
     _tokens.append(_a)
 
-_FLAGS  = ("nowindow", "nopreview")
+_FLAGS  = ("nowindow", "nopreview", "fullhands")
 _is_res = lambda t: re.fullmatch(r"\d+x\d+", t.lower()) is not None
 _known  = lambda t: (t.lower() in ("split", "holistic") or t.lower() in _FLAGS
                      or _is_res(t) or t.isdigit())
@@ -93,7 +94,7 @@ _unknown    = [t for t in _tokens if not _known(t)]
 if _unknown:
     print("ignoring unrecognised argument(s): " + " ".join(_unknown))
     print("usage: pose_sender.py [camera-number] [WIDTHxHEIGHT] [split|holistic]"
-          " [nowindow] [nopreview]")
+          " [nowindow] [nopreview] [fullhands]")
 
 # nowindow : do not open the OpenCV window. The app shows these frames in half
 #            its own window, so a second fullscreen window is just confusing.
@@ -101,8 +102,24 @@ if _unknown:
 #            app owns the lifecycle (it kills us, and the --parent watchdog is
 #            the backstop).
 # nopreview: do not serve frames at all -- plain headless sender.
+# --video <file>: read a recorded clip instead of the webcam, as fast as it
+# can be processed (no frame dropping), then print a summary. Used to compare
+# hand tracking versions on the SAME footage.
+VIDEO_PATH = None
+for _i, _a in enumerate(sys.argv):
+    if _a == "--video" and _i + 1 < len(sys.argv):
+        VIDEO_PATH = sys.argv[_i + 1]
+# --seconds N: stop cleanly after N seconds (timed benchmark runs).
+MAX_SECONDS = None
+for _i, _a in enumerate(sys.argv):
+    if _a == "--seconds" and _i + 1 < len(sys.argv):
+        MAX_SECONDS = float(sys.argv[_i + 1])
+
 SHOW_WINDOW   = "nowindow" not in ARG_FLAGS
 SERVE_PREVIEW = "nopreview" not in ARG_FLAGS
+# fullhands: the pre-v0.21 hand search (whole frame, classifier decides L/R).
+#            Kept so the improvement can be measured side by side.
+FULL_HANDS    = "fullhands" in ARG_FLAGS
 
 # --------------------------------------------------------------------------
 # UDP pipe to Unity
@@ -198,6 +215,13 @@ if BACKEND == "split":
                 min_pose_detection_confidence=0.5))
 print(f"backend: {BACKEND}")
 
+# Pose-guided hands (split backend only): crops each hand out of the full-res
+# frame around the body's wrist. See hand_tracker.py for why.
+hand_tracker = None
+if BACKEND == "split" and not FULL_HANDS and os.path.exists(HAND_MODEL):
+    hand_tracker = HandTracker(HAND_MODEL)
+print("hands: " + ("pose-guided crops" if hand_tracker else "full-frame search"))
+
 
 class _Result:
     """Mimics the HolisticLandmarker result so the rest of the loop is unchanged."""
@@ -220,7 +244,7 @@ def detect_split(mp_img, ts, loop_index):
     r.pose_world_landmarks = pres.pose_world_landmarks
     r.pose_landmarks = pres.pose_landmarks
 
-    if hand_lm is not None and loop_index % HAND_EVERY == 0:
+    if hand_tracker is None and hand_lm is not None and loop_index % HAND_EVERY == 0:
         hres = hand_lm.detect_for_video(mp_img, ts)
         _hand_cache.update(lw=None, li=None, rw=None, ri=None)
         for hw, hi, handed in zip(hres.hand_world_landmarks,
@@ -295,7 +319,11 @@ def as_objs(arr, vis=None):
 
 # --------------------------------------------------------------------------
 # ---- PERFORMANCE KNOBS (raise for quality, lower for speed) ----
-PROC_W, PROC_H = 960, 540      # capture/inference resolution. Higher = sharper but
+PROC_W, PROC_H = 1920, 1080    # capture resolution. The body model resizes internally,
+                               # so this mostly feeds the HAND crops: at 960x540 a hand
+                               # at full-body distance is a few dozen pixels. (A webcam
+                               # asked for 960x540 may silently give 800x600.)
+                               # Old note: capture/inference resolution. Higher = sharper but
                                # more CPU. Wi-Fi (Iriun) is the lag bottleneck, NOT
                                # a local USB/laptop cam -- so on the laptop cam you
                                # can go 1280,720 comfortably. Watch the FPS readout.
@@ -339,13 +367,19 @@ if ARG_RES:
     _w, _h = ARG_RES.split("x")
     PROC_W, PROC_H = int(_w), int(_h)
 print(f"capture {PROC_W}x{PROC_H}  hand-fallback every {HAND_FALLBACK_EVERY} frames")
-cap, CAM = open_camera(preferred, width=PROC_W, height=PROC_H)  # asks which camera
-# Grab frames on their own thread so camera wait and inference overlap.
-# Profiling: sequential = ~64 ms/frame (15 fps); overlapped = ~31 ms (30 fps).
-_raw_cap = cap
-if not cap.isOpened():
-    raise SystemExit(f"Could not open the selected camera (OpenCV index {CAM}). Run list_cameras.py.")
-cap = FrameGrabber(_raw_cap)      # from here on, cap.read() returns the FRESHEST frame
+if VIDEO_PATH:
+    cap = cv2.VideoCapture(VIDEO_PATH)
+    if not cap.isOpened():
+        raise SystemExit(f"Could not open video {VIDEO_PATH}")
+    print(f"video input: {VIDEO_PATH}")
+else:
+    cap, CAM = open_camera(preferred, width=PROC_W, height=PROC_H)  # asks which camera
+    # Grab frames on their own thread so camera wait and inference overlap.
+    # Profiling: sequential = ~64 ms/frame (15 fps); overlapped = ~31 ms (30 fps).
+    _raw_cap = cap
+    if not cap.isOpened():
+        raise SystemExit(f"Could not open the selected camera (OpenCV index {CAM}). Run list_cameras.py.")
+    cap = FrameGrabber(_raw_cap)      # from here on, cap.read() returns the FRESHEST frame
 print(f"Streaming holistic pose -> {UDP_IP}:{UDP_PORT}.  ESC to quit.")
 
 WIN = "PoseStream - press ESC to quit"
@@ -371,12 +405,19 @@ HOLD_S = 0.5                          # how long to keep the last pose (seconds)
 HELD_COLOR = (120, 120, 120)          # gray = HELD / estimated (occluded)
 hand_hold = {"lhand": {"objs": None, "px": None, "t": -1e9},
              "rhand": {"objs": None, "px": None, "t": -1e9}}
+# Hand detection rate over each 30-packet log window (fresh detections only,
+# held poses do not count) -- the number to quote when comparing versions.
+hand_seen = {"lhand": 0, "rhand": 0}
+totals = {"frames": 0, "body": 0, "lhand": 0, "rhand": 0, "t0": time.perf_counter()}
 try:
     while True:
         ok, frame = cap.read()
         if not ok:
             break
         loop_i += 1
+        totals["frames"] += 1
+        if MAX_SECONDS and time.perf_counter() - totals["t0"] > MAX_SECONDS:
+            break
         if PARENT_PID is not None and loop_i % 30 == 0 and not _parent_alive():
             print("parent app exited - shutting down")
             break
@@ -418,6 +459,7 @@ try:
                 body_present = False      # -> body simply isn't sent this frame
 
         if body_present:
+            totals["body"] += 1
             pw = f_pose(xyz(world).reshape(-1), now).reshape(-1, 3)   # smoothed
             payload["pose"] = as_objs(pw, vis)
             # NECK = midpoint of the shoulders (smoothed, since pw is smoothed)
@@ -479,6 +521,24 @@ try:
                       "filt": f_rhand, "filt_px": f_rhand_px,
                       "color": (150, 0, 255), "wrist": R_WRIST, "anchored": True},
         }
+        if hand_tracker is not None:
+            _pimg = flat(result.pose_landmarks) if (body_present and result.pose_landmarks) else None
+            obs = hand_tracker.process(rgb, frame_ts, loop_i, _pimg,
+                                       vis if body_present else None)
+            for key in ("lhand", "rhand"):
+                o = obs[key]
+                hands[key]["world"] = o.world if o else None
+                hands[key]["img"] = o.img if o else None
+                if o is not None and o.source == "full":
+                    hands[key]["anchored"] = False
+                    hands[key]["color"] = (0, 220, 220)   # cyan = found by full-frame search
+            # thin boxes = where each hand crop was taken from
+            for key, col in (("lhand", (255, 150, 0)), ("rhand", (150, 0, 255))):
+                b = hand_tracker.last_boxes[key]
+                if b is not None:
+                    x0, y0, s = (int(round(v)) for v in b)
+                    cv2.rectangle(frame, (x0, y0), (x0 + s, y0 + s), col, 1)
+
         # If Holistic missed a hand (wrist/arm out of frame), scan the whole
         # frame with the standalone hand model and fill the gap.
         if (BACKEND == "holistic" and hand_lm is not None and loop_i % HAND_FALLBACK_EVERY == 0
@@ -511,8 +571,11 @@ try:
                 objs = as_objs(hw)
                 payload[key] = objs
                 hp = None
+                hand_seen[key] += 1
+                totals[key] += 1
                 if il:
-                    hn = np.array([[l.x, l.y] for l in il], dtype=float)
+                    hn = np.array([(l[0], l[1]) if isinstance(l, tuple) else (l.x, l.y)
+                                   for l in il], dtype=float)
                     hp = [(int(x*w), int(y*h))
                           for x, y in hd["filt_px"](hn.reshape(-1), now).reshape(-1, 2)]
                     draw_hand(hp, hd["color"], hd["anchored"], hd["wrist"])
@@ -541,7 +604,10 @@ try:
                 if body_present and vis is not None:
                     v_txt = (f" | arm sh/el/wr {vis[11]:.2f}/{vis[13]:.2f}/{vis[15]:.2f}"
                              f" | leg hip/knee/ank/toe {vis[23]:.2f}/{vis[25]:.2f}/{vis[27]:.2f}/{vis[31]:.2f}")
-                print(f"frame {frame_count:5d} | {fps:4.1f} fps | body: {body} | hands: {nh}{v_txt}")
+                rate = (f" | hand rate L/R {100*hand_seen['lhand']//30:3d}%/"
+                        f"{100*hand_seen['rhand']//30:3d}%")
+                hand_seen["lhand"] = hand_seen["rhand"] = 0
+                print(f"frame {frame_count:5d} | {fps:4.1f} fps | body: {body} | hands: {nh}{rate}{v_txt}")
 
         # ---------------- SUBJECT LOCK status (top-left) ----------------
         if not lock.locked:
@@ -585,6 +651,12 @@ try:
                     else:
                         print("subject lock: re-lock requested, but nobody is in frame")
 finally:
+    _n = max(totals["frames"], 1)
+    _dt = time.perf_counter() - totals["t0"]
+    print(f"SUMMARY frames={totals['frames']} proc_fps={totals['frames']/max(_dt,1e-6):.1f} "
+          f"body={100*totals['body']/_n:.1f}% lhand={100*totals['lhand']/_n:.1f}% "
+          f"rhand={100*totals['rhand']/_n:.1f}%"
+          + (f" label_agree={hand_tracker.label_agree}" if hand_tracker else ""))
     if preview is not None:
         preview.close()
     cap.release()
@@ -592,5 +664,7 @@ finally:
     landmarker.close()
     if hand_lm is not None:
         hand_lm.close()
+    if hand_tracker is not None:
+        hand_tracker.close()
     sock.close()
     print("Stopped cleanly.")
