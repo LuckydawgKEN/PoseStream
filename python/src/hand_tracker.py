@@ -34,6 +34,8 @@ same convention Holistic used and the Unity driver was built against):
 """
 
 import math
+import os
+from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 import cv2
 import mediapipe as mp
@@ -54,6 +56,9 @@ WRIST_VIS_MIN = 0.35     # below this the body's wrist is a guess -> full-frame 
 ACCEPT_DIST = 0.45       # max hand-wrist to body-wrist distance, in crop sizes
 STABLE_FRAMES = 2        # consecutive accepted frames before a hand is reported
 DEDUPE_DIST = 0.12       # two candidates closer than this (crop sizes) are one hand
+# Speed knobs (env overrides are for benchmarking only)
+ROI_NUM_HANDS = int(os.environ.get("PS_ROI_HANDS", "1"))  # 1 lets MediaPipe TRACK inside the crop
+ALTERNATE = os.environ.get("PS_HAND_ALT", "0") == "1"      # refresh one arm per frame
 
 
 class HandObs:
@@ -86,7 +91,13 @@ class HandTracker:
         # is exactly what MediaPipe's tracker wants: it can skip palm detection
         # on most frames. num_hands=2 so a crop holding BOTH hands (arms
         # crossed) reports both and the geometry below picks the right one.
-        self._roi = {s: _make(model_path, vision.RunningMode.VIDEO, 2, 0.3) for s in SIDES}
+        self._roi = {s: _make(model_path, vision.RunningMode.VIDEO, ROI_NUM_HANDS, 0.3) for s in SIDES}
+        self._roi_cache = {s: [] for s in SIDES}
+        # MediaPipe inference is native code and runs truly in parallel: the two
+        # crops (and the caller's body model) overlap instead of queueing.
+        # Measured: pose + 2 crops serial 69 ms/frame -> parallel 32 ms.
+        self._pool = ThreadPoolExecutor(max_workers=3, thread_name_prefix="hands")
+        self._pending = None
         # Full-frame search for arms the body model cannot see.
         self._full = _make(model_path, vision.RunningMode.VIDEO, 2, 0.5)
         self.full_frame_every = max(1, int(full_frame_every))
@@ -128,50 +139,79 @@ class HandTracker:
         return np.ascontiguousarray(out)
 
     # ------------------------------------------------------------------ main
-    def process(self, rgb, ts_ms, loop_i, pose_img, pose_vis):
-        """rgb: full-res RGB frame. pose_img: 33 normalised body landmarks or None.
-        Returns {"lhand": HandObs|None, "rhand": HandObs|None}."""
+    def _run_roi(self, side, rgb, box, ts_ms):
+        crop = self._crop(rgb, box)
+        res = self._roi[side].detect_for_video(
+            mp.Image(image_format=mp.ImageFormat.SRGB, data=crop), ts_ms)
+        x0, y0, s = box
         H, W = rgb.shape[:2]
-        cands = []                 # (side_hint, HandObs, wrist_px)
-        boxes = {}
+        return [HandObs(hw, [((x0 + l.x * s) / W, (y0 + l.y * s) / H) for l in hi],
+                        hd[0].score, hd[0].category_name, "roi")
+                for hw, hi, hd in zip(res.hand_world_landmarks, res.hand_landmarks, res.handedness)]
 
+    def _run_full(self, rgb, ts_ms):
+        res = self._full.detect_for_video(
+            mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb), ts_ms)
+        return [HandObs(hw, [(l.x, l.y) for l in hi], hd[0].score, hd[0].category_name, "full")
+                for hw, hi, hd in zip(res.hand_world_landmarks, res.hand_landmarks, res.handedness)]
+
+    def submit(self, rgb, ts_ms, loop_i, pose_img, pose_vis):
+        """Start hand inference for this frame in the background.
+
+        pose_img/pose_vis come from the PREVIOUS frame, so the caller can run
+        this frame's body model at the same time. The crops have ample margin
+        for 33 ms of hand movement. Call collect() with THIS frame's body."""
+        H, W = rgb.shape[:2]
+        boxes, jobs = {}, {}
         for side in SIDES:
             box = self._roi_box(side, pose_img, pose_vis, W, H)
             boxes[side] = box
             self.last_boxes[side] = box
             if box is None:
-                continue
-            crop = self._crop(rgb, box)
-            res = self._roi[side].detect_for_video(
-                mp.Image(image_format=mp.ImageFormat.SRGB, data=crop), ts_ms)
-            x0, y0, s = box
-            for hw, hi, hd in zip(res.hand_world_landmarks, res.hand_landmarks, res.handedness):
-                img = [((x0 + l.x * s) / W, (y0 + l.y * s) / H) for l in hi]
-                obs = HandObs(hw, img, hd[0].score, hd[0].category_name, "roi")
-                cands.append(obs)
-
-        # Arms without a usable crop fall back to a (throttled) full-frame scan.
-        need_full = [s for s in SIDES if boxes[s] is None]
-        if need_full:
+                self._roi_cache[side] = []
+            elif ALTERNATE and (loop_i + (side == "rhand")) % 2:
+                pass                                 # reuse last result for this arm
+            else:
+                jobs[side] = self._pool.submit(self._run_roi, side, rgb, box, ts_ms)
+        full_job = None
+        if any(boxes[s] is None for s in SIDES):
             if loop_i % self.full_frame_every == 0:
-                res = self._full.detect_for_video(
-                    mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb), ts_ms)
-                self._full_cache = [
-                    HandObs(hw, [(l.x, l.y) for l in hi], hd[0].score, hd[0].category_name, "full")
-                    for hw, hi, hd in zip(res.hand_world_landmarks, res.hand_landmarks, res.handedness)]
-            cands.extend(self._full_cache)
+                full_job = self._pool.submit(self._run_full, rgb, ts_ms)
         else:
             self._full_cache = []
+        self._pending = (boxes, jobs, full_job, W, H)
 
-        out = self._assign(cands, boxes, pose_img, W, H)
+    def collect(self, pose_img, pose_vis):
+        """Finish this frame: wait for the hand jobs, assign hands to arms using
+        the CURRENT body wrists. Returns {"lhand": HandObs|None, "rhand": ...}."""
+        if self._pending is None:
+            return {s: None for s in SIDES}
+        boxes, jobs, full_job, W, H = self._pending
+        self._pending = None
+        cands = []
+        for side in SIDES:
+            if side in jobs:
+                self._roi_cache[side] = jobs[side].result()
+            if boxes[side] is not None:
+                cands.extend(self._roi_cache[side])
+        if full_job is not None:
+            self._full_cache = full_job.result()
+        if any(boxes[s] is None for s in SIDES):
+            cands.extend(self._full_cache)
+
+        # a box exists only if the previous frame had the arm; assignment also
+        # needs this frame's wrist, so drop boxes whose arm vanished just now
+        if pose_img is None:
+            geo_boxes = {s: None for s in SIDES}
+        else:
+            geo_boxes = {s: (boxes[s] if pose_vis is not None and pose_vis[_WRIST[s]] >= WRIST_VIS_MIN else None)
+                         for s in SIDES}
+        out = self._assign(cands, geo_boxes, pose_img, W, H)
 
         # Debounce: report a side only after STABLE_FRAMES accepted frames.
         final = {}
         for side in SIDES:
-            if out[side] is not None:
-                self._streak[side] += 1
-            else:
-                self._streak[side] = 0
+            self._streak[side] = self._streak[side] + 1 if out[side] is not None else 0
             final[side] = out[side] if self._streak[side] >= STABLE_FRAMES else None
         return final
 
@@ -248,6 +288,7 @@ class HandTracker:
         return "lhand" if c.label == "Left" else "rhand"
 
     def close(self):
+        self._pool.shutdown(wait=True)
         for lm in self._roi.values():
             lm.close()
         self._full.close()

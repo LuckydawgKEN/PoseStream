@@ -37,8 +37,12 @@ public class HumanoidPoseDriver : MonoBehaviour
     [Tooltip("Turn the wrist (hand bone) to match your palm whenever the hand is detected.")]
     public bool driveWrist = true;
     [Range(1f, 30f)] public float fingerSmooth = 14f;
-    [Tooltip("Most the wrist may bend away from its rest pose, in degrees. Stops a bad detection snapping the wrist.")]
+    [Tooltip("Most the wrist may BEND (tilt relative to the forearm) away from rest, in degrees. Stops a bad detection snapping the wrist.")]
     public float maxWristAngle = 75f;
+    [Tooltip("Most the hand may ROLL about the forearm, in degrees. Turning the palm to face the camera for a wave needs ~90: the forearm is not rolled by the arm retargeting, so the roll lands here.")]
+    public float maxWristRoll = 120f;
+    [Tooltip("Align the wrist through the torso frame captured at calibration. Off = trust the camera axes directly (measured to give more natural wrist bends).")]
+    public bool wristUseTorsoOffset = false;
     [Tooltip("Most a finger segment may bend away from the avatar's relaxed pose, in degrees.")]
     public float maxFingerAngle = 110f;
     [Tooltip("Seconds without a hand before its fingers relax back to the idle pose.")]
@@ -293,13 +297,22 @@ public class HumanoidPoseDriver : MonoBehaviour
             Quaternion bh = PalmBasis(V(h[9]) - V(h[0]), V(h[5]) - V(h[17]));
             float k = Mathf.Clamp01(dt * fingerSmooth);
 
-            if (driveWrist && torsoOffsetSet)
+            if (driveWrist && r.hand.parent != null && (torsoOffsetSet || !wristUseTorsoOffset))
             {
-                // want: hand.rotation * basisLocal == inverse(torsoOffset) * bh
-                Quaternion targetW = Quaternion.Inverse(torsoOffset) * bh * Quaternion.Inverse(r.basisLocal);
-                Quaternion parentRot = r.hand.parent != null ? r.hand.parent.rotation : Quaternion.identity;
+                // want: hand.rotation * basisLocal == inverse(offset) * bh
+                Quaternion off = wristUseTorsoOffset ? torsoOffset : Quaternion.identity;
+                Quaternion targetW = Quaternion.Inverse(off) * bh * Quaternion.Inverse(r.basisLocal);
+                Quaternion parentRot = r.hand.parent.rotation;
                 Quaternion targetLocal = Quaternion.Inverse(parentRot) * targetW;
-                targetLocal = Quaternion.RotateTowards(r.handRestLocal, targetLocal, maxWristAngle);
+                // Limit ROLL (about the forearm) and BEND separately: a wave needs
+                // ~90 deg of roll but only a modest bend, and one shared limit
+                // pinned the wrist at the limit most of the time (measured 74%).
+                Vector3 axis = Quaternion.Inverse(parentRot) * (r.hand.position - r.hand.parent.position);
+                Quaternion delta = targetLocal * Quaternion.Inverse(r.handRestLocal);   // in forearm space
+                SwingTwist(delta, axis, out Quaternion swing, out Quaternion twist);
+                twist = Quaternion.RotateTowards(Quaternion.identity, twist, maxWristRoll);
+                swing = Quaternion.RotateTowards(Quaternion.identity, swing, maxWristAngle);
+                targetLocal = swing * twist * r.handRestLocal;
                 r.hand.localRotation = Quaternion.Slerp(r.hand.localRotation, targetLocal, k);
             }
 
@@ -322,6 +335,17 @@ public class HumanoidPoseDriver : MonoBehaviour
             foreach (var s in r.segs)
                 s.bone.rotation = Quaternion.Slerp(s.bone.rotation, r.hand.rotation * s.restLocal, k);
         }
+    }
+
+    // Split q into a twist about `axis` and the remaining swing (q = swing * twist).
+    static void SwingTwist(Quaternion q, Vector3 axis, out Quaternion swing, out Quaternion twist)
+    {
+        Vector3 a = axis.normalized;
+        Vector3 v = new Vector3(q.x, q.y, q.z);
+        Vector3 p = Vector3.Dot(v, a) * a;
+        float m = Mathf.Sqrt(p.sqrMagnitude + q.w * q.w);
+        twist = m > 1e-6f ? new Quaternion(p.x / m, p.y / m, p.z / m, q.w / m) : Quaternion.identity;
+        swing = q * Quaternion.Inverse(twist);
     }
 
     // Torso frame from left/right shoulder and hip/neck midpoints (same recipe

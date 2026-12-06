@@ -77,7 +77,7 @@ for _a in sys.argv[1:]:
     if _skip_next:
         _skip_next = False
         continue
-    if _a in ("--parent", "--video", "--seconds"):
+    if _a in ("--parent", "--video", "--seconds", "--out-video"):
         _skip_next = True
         continue
     _tokens.append(_a)
@@ -109,6 +109,12 @@ VIDEO_PATH = None
 for _i, _a in enumerate(sys.argv):
     if _a == "--video" and _i + 1 < len(sys.argv):
         VIDEO_PATH = sys.argv[_i + 1]
+# --out-video <file>: also save the annotated frames (for reviewing tracking).
+OUT_VIDEO = None
+for _i, _a in enumerate(sys.argv):
+    if _a == "--out-video" and _i + 1 < len(sys.argv):
+        OUT_VIDEO = sys.argv[_i + 1]
+_out_writer = None
 # --seconds N: stop cleanly after N seconds (timed benchmark runs).
 MAX_SECONDS = None
 for _i, _a in enumerate(sys.argv):
@@ -408,6 +414,7 @@ hand_hold = {"lhand": {"objs": None, "px": None, "t": -1e9},
 # Hand detection rate over each 30-packet log window (fresh detections only,
 # held poses do not count) -- the number to quote when comparing versions.
 hand_seen = {"lhand": 0, "rhand": 0}
+_prev_pose_img, _prev_vis = None, None   # last frame's body, for placing hand crops
 totals = {"frames": 0, "body": 0, "lhand": 0, "rhand": 0, "t0": time.perf_counter()}
 try:
     while True:
@@ -426,6 +433,9 @@ try:
         mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
         frame_ts += 33
         if BACKEND == "split":
+            if hand_tracker is not None:
+                # hands run in background threads WHILE the body model runs here
+                hand_tracker.submit(rgb, frame_ts, loop_i, _prev_pose_img, _prev_vis)
             result = detect_split(mp_image, frame_ts, loop_i)
         else:
             result = landmarker.detect_for_video(mp_image, frame_ts)
@@ -523,8 +533,8 @@ try:
         }
         if hand_tracker is not None:
             _pimg = flat(result.pose_landmarks) if (body_present and result.pose_landmarks) else None
-            obs = hand_tracker.process(rgb, frame_ts, loop_i, _pimg,
-                                       vis if body_present else None)
+            obs = hand_tracker.collect(_pimg, vis if body_present else None)
+            _prev_pose_img, _prev_vis = _pimg, (vis if body_present else None)
             for key in ("lhand", "rhand"):
                 o = obs[key]
                 hands[key]["world"] = o.world if o else None
@@ -620,6 +630,12 @@ try:
         cv2.putText(frame, "L = re-lock onto me    ESC = quit", (12, 52),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.5, (200, 200, 200), 1)
 
+        if OUT_VIDEO:
+            if _out_writer is None:
+                _out_writer = cv2.VideoWriter(OUT_VIDEO, cv2.VideoWriter_fourcc(*"mp4v"), 30,
+                                              (frame.shape[1] // 2, frame.shape[0] // 2))
+            _out_writer.write(cv2.resize(frame, (frame.shape[1] // 2, frame.shape[0] // 2)))
+
         # Hand the annotated frame to the app (skeleton overlay included).
         if preview is not None:
             preview.send(frame)
@@ -657,6 +673,8 @@ finally:
           f"body={100*totals['body']/_n:.1f}% lhand={100*totals['lhand']/_n:.1f}% "
           f"rhand={100*totals['rhand']/_n:.1f}%"
           + (f" label_agree={hand_tracker.label_agree}" if hand_tracker else ""))
+    if _out_writer is not None:
+        _out_writer.release()
     if preview is not None:
         preview.close()
     cap.release()

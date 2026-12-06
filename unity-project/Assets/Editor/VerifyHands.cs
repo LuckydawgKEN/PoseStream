@@ -37,6 +37,21 @@ public static class VerifyHands
             if (d.isActiveAndEnabled) { drv = d; break; }
         if (drv == null) { Fail("no active HumanoidPoseDriver in SampleScene"); return; }
 
+        string renderDir = Arg("-render");
+        if (renderDir != null)
+        {
+            // headless renders: real shaders, not the cyan async placeholder, and
+            // re-skin the mesh on every render (no player-loop frames advance here)
+            EditorSettings.asyncShaderCompilation = false;
+            foreach (var smr in drv.GetComponentsInChildren<SkinnedMeshRenderer>(true))
+                smr.forceMatrixRecalculationPerRender = true;
+        }
+        string variant = Arg("-variant");
+        if (variant == "torso") drv.wristUseTorsoOffset = true;
+        if (variant == "notorso") drv.wristUseTorsoOffset = false;
+        if (variant == "nowrist") drv.driveWrist = false;
+        var renderAt = new System.Collections.Generic.HashSet<int>();
+        foreach (var t in (Arg("-frames") ?? "").Split(',')) if (int.TryParse(t, out int fi)) renderAt.Add(fi);
         Type T = typeof(HumanoidPoseDriver);
         Type packetT = T.GetNestedType("Packet", BindingFlags.NonPublic);
         T.GetMethod("Start", F).Invoke(drv, null);
@@ -52,6 +67,8 @@ public static class VerifyHands
         int n = 0, withBody = 0, hl = 0, hr = 0, nan = 0;
         double humL = 0, humR = 0, avL = 0, avR = 0;
         bool calibrated = false;
+        var armSegs = (System.Collections.IList)T.GetField("armSegs", F).GetValue(drv);
+        var wristAngles = new System.Collections.Generic.List<float>();
         foreach (string line in File.ReadLines(path))
         {
             if (string.IsNullOrWhiteSpace(line)) continue;
@@ -66,11 +83,34 @@ public static class VerifyHands
                 if (!calibrated) { calibrate.Invoke(drv, new[] { p }); calibrated = true; }
             }
             if (!calibrated) continue;
+            // drive the arms exactly as Update() does (without smoothing), so the
+            // wrist is judged against a forearm that is where yours is
+            if (pose != null && pose.Length >= 33)
+                foreach (var sg in armSegs)
+                {
+                    var st = sg.GetType();
+                    var bone = (Transform)st.GetField("bone").GetValue(sg);
+                    int a = (int)st.GetField("a").GetValue(sg), b = (int)st.GetField("b").GetValue(sg);
+                    Vector3 cur = V(pose.GetValue(b)) - V(pose.GetValue(a));
+                    if (cur.sqrMagnitude < 1e-8f) continue;
+                    bone.rotation = Quaternion.FromToRotation((Vector3)st.GetField("restDir").GetValue(sg), cur.normalized)
+                                    * (Quaternion)st.GetField("restRot").GetValue(sg);
+                }
+            // apply several times so the per-frame smoothing settles on the target
+            for (int rep = 0; rep < 6; rep++)
+            {
+                apply.Invoke(drv, new object[] { lRig, lh, 1f / 30f });
+                apply.Invoke(drv, new object[] { rRig, rh, 1f / 30f });
+            }
+            Probe(drv, lRig, lh); Probe(drv, rRig, rh);
+            if (lh != null && lh.Length >= 21) wristAngles.Add(WristBend(lRig));
+            if (rh != null && rh.Length >= 21) wristAngles.Add(WristBend(rRig));
             apply.Invoke(drv, new object[] { lRig, lh, 1f / 30f });
             apply.Invoke(drv, new object[] { rRig, rh, 1f / 30f });
             if (lh != null && lh.Length >= 21) { hl++; humL += HumanCurl(lh); avL += AvatarCurl(lRig); }
             if (rh != null && rh.Length >= 21) { hr++; humR += HumanCurl(rh); avR += AvatarCurl(rRig); }
             if (HasNaN(lRig) || HasNaN(rRig)) nan++;
+            if (renderDir != null && renderAt.Contains(n - 1)) Render(drv, renderDir, n - 1, variant ?? "default");
         }
 
         bool okL = hl == 0 || Math.Sign(humL) == Math.Sign(restL);
@@ -80,6 +120,23 @@ public static class VerifyHands
         Debug.Log($"###HANDS### human mean curl   L={(hl > 0 ? humL / hl : 0):F3} R={(hr > 0 ? humR / hr : 0):F3}");
         Debug.Log($"###HANDS### avatar mean curl  L={(hl > 0 ? avL / hl : 0):F3} R={(hr > 0 ? avR / hr : 0):F3}");
         Debug.Log("###HANDS### NaN frames=" + nan);
+        string[] vn = { "identity", "rot180x", "rot180y", "rot180z", "noTorso" };
+        for (int v = 0; v < vn.Length; v++)
+        {
+            probe[v].Sort();
+            if (probe[v].Count > 0)
+                Debug.Log($"###HANDS### probe {vn[v],-9} unclamped wrist bend median={probe[v][probe[v].Count / 2]:F1} p90={probe[v][(int)(probe[v].Count * 0.9f)]:F1}");
+        }
+        Debug.Log("###HANDS### split identity: ROLL " + Med(twistI) + " | BEND " + Med(swingI));
+        Debug.Log("###HANDS### split noTorso : ROLL " + Med(twistN) + " | BEND " + Med(swingN));
+        if (wristAngles.Count > 0)
+        {
+            wristAngles.Sort();
+            float maxA = (float)T.GetField("maxWristAngle").GetValue(drv);
+            int pinned = wristAngles.FindAll(x => x > maxA - 1f).Count;
+            Debug.Log($"###HANDS### wrist bend deg: median={wristAngles[wristAngles.Count / 2]:F1} " +
+                      $"p90={wristAngles[(int)(wristAngles.Count * 0.9f)]:F1} at-limit={100f * pinned / wristAngles.Count:F1}%");
+        }
         Debug.Log("###HANDS### palm side L=" + (okL ? "OK" : "FLIPPED") + " R=" + (okR ? "OK" : "FLIPPED"));
         Debug.Log("###HANDS### RESULT " + (okL && okR && nan == 0 && hl + hr > 0 ? "PASS" : "FAIL"));
     }
@@ -120,6 +177,87 @@ public static class VerifyHands
             s += Vector3.Dot((tip - prox.position).normalized, n); c++;
         }
         return c > 0 ? s / c : 0f;
+    }
+
+    static readonly System.Collections.Generic.List<float> twistI = new System.Collections.Generic.List<float>(),
+        swingI = new System.Collections.Generic.List<float>(), twistN = new System.Collections.Generic.List<float>(),
+        swingN = new System.Collections.Generic.List<float>();
+    static string Med(System.Collections.Generic.List<float> l) { l.Sort(); return l.Count == 0 ? "-" : $"median={l[l.Count / 2]:F1} p90={l[(int)(l.Count * 0.9f)]:F1}"; }
+    static readonly System.Collections.Generic.List<float>[] probe =
+        { new System.Collections.Generic.List<float>(), new System.Collections.Generic.List<float>(),
+          new System.Collections.Generic.List<float>(), new System.Collections.Generic.List<float>(),
+          new System.Collections.Generic.List<float>() };
+
+    // Unclamped wrist target under several candidate frame corrections.
+    static void Probe(HumanoidPoseDriver drv, object rig, Array h)
+    {
+        if (h == null || h.Length < 21) return;
+        var rt = rig.GetType();
+        var hand = (Transform)rt.GetField("hand").GetValue(rig);
+        var basis = (Quaternion)rt.GetField("basisLocal").GetValue(rig);
+        var rest = (Quaternion)rt.GetField("handRestLocal").GetValue(rig);
+        var off = (Quaternion)typeof(HumanoidPoseDriver).GetField("torsoOffset", F).GetValue(drv);
+        Vector3 fwd = V(h.GetValue(9)) - V(h.GetValue(0)), across = V(h.GetValue(5)) - V(h.GetValue(17));
+        Quaternion bh = Quaternion.LookRotation(fwd.normalized, Vector3.Cross(fwd, across).normalized);
+        Quaternion[] R = { Quaternion.identity, Quaternion.Euler(180, 0, 0), Quaternion.Euler(0, 180, 0), Quaternion.Euler(0, 0, 180), Quaternion.identity };
+        Quaternion parent = hand.parent.rotation;
+        for (int v = 0; v < R.Length; v++)
+        {
+            Quaternion o = v == 4 ? Quaternion.identity : off;
+            Quaternion tw = Quaternion.Inverse(o) * (R[v] * bh) * Quaternion.Inverse(basis);
+            probe[v].Add(Quaternion.Angle(rest, Quaternion.Inverse(parent) * tw));
+            if (v == 0 || v == 4)
+            {
+                // split the change (in the forearm's space) into roll about the forearm and bend
+                Quaternion d = (Quaternion.Inverse(parent) * tw) * Quaternion.Inverse(rest);
+                Vector3 axis = (Quaternion.Inverse(parent) * (hand.position - hand.parent.position)).normalized;
+                Vector3 vv = new Vector3(d.x, d.y, d.z);
+                Vector3 pr = Vector3.Dot(vv, axis) * axis;
+                Quaternion twist = new Quaternion(pr.x, pr.y, pr.z, d.w);
+                float m = Mathf.Sqrt(twist.x * twist.x + twist.y * twist.y + twist.z * twist.z + twist.w * twist.w);
+                twist = m > 1e-6f ? new Quaternion(twist.x / m, twist.y / m, twist.z / m, twist.w / m) : Quaternion.identity;
+                Quaternion swing = d * Quaternion.Inverse(twist);
+                (v == 0 ? twistI : twistN).Add(Quaternion.Angle(Quaternion.identity, twist));
+                (v == 0 ? swingI : swingN).Add(Quaternion.Angle(Quaternion.identity, swing));
+            }
+        }
+    }
+
+    static void Render(HumanoidPoseDriver drv, string dir, int idx, string tag)
+    {
+        Directory.CreateDirectory(dir);
+        var anim = drv.GetComponent<Animator>();
+        Transform chest = anim.GetBoneTransform(HumanBodyBones.UpperChest) ?? anim.GetBoneTransform(HumanBodyBones.Chest);
+        Camera main = Camera.main;
+        Vector3 toCam = main.transform.position - chest.position; toCam.y = 0; toCam.Normalize();
+        var go = new GameObject("VerifyCam");
+        var cam = go.AddComponent<Camera>();
+        cam.CopyFrom(main);
+        var shots = new[] { (dist: 3.2f, h: -0.25f, name: "full"), (dist: 1.25f, h: 0.0f, name: "hands") };
+        foreach (var sh in shots)
+        {
+            Vector3 target = chest.position + Vector3.up * sh.h;
+            go.transform.position = target + toCam * sh.dist + Vector3.up * 0.05f;
+            go.transform.LookAt(target);
+            cam.fieldOfView = 40f;
+            var rt = new RenderTexture(640, 640, 24);
+            cam.targetTexture = rt;
+            cam.Render();
+            RenderTexture.active = rt;
+            var tex = new Texture2D(640, 640, TextureFormat.RGB24, false);
+            tex.ReadPixels(new Rect(0, 0, 640, 640), 0, 0); tex.Apply();
+            File.WriteAllBytes(Path.Combine(dir, $"{tag}_{idx:D4}_{sh.name}.png"), tex.EncodeToPNG());
+            RenderTexture.active = null; cam.targetTexture = null;
+            UnityEngine.Object.DestroyImmediate(rt); UnityEngine.Object.DestroyImmediate(tex);
+        }
+        UnityEngine.Object.DestroyImmediate(go);
+    }
+
+    static float WristBend(object rig)
+    {
+        var rt = rig.GetType();
+        var hand = (Transform)rt.GetField("hand").GetValue(rig);
+        return Quaternion.Angle((Quaternion)rt.GetField("handRestLocal").GetValue(rig), hand.localRotation);
     }
 
     static bool HasNaN(object rig)
