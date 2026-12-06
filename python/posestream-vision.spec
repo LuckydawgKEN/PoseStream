@@ -1,9 +1,12 @@
 # -*- mode: python ; coding: utf-8 -*-
+import os
+import mediapipe
 from PyInstaller.utils.hooks import collect_all
 
-datas = [('models', 'models'), ('C:/Users/Anuvrat/OneDrive/Desktop/Major Project/python/.venv/Lib/site-packages/mediapipe/modules', 'mediapipe/modules')]
+# mediapipe's own modules/ folder, located from whichever venv runs the build
+datas = [('models', 'models'), (os.path.join(os.path.dirname(mediapipe.__file__), 'modules'), 'mediapipe/modules')]
 binaries = []
-hiddenimports = ['camera', 'one_euro', 'subject_lock', 'preview_server']
+hiddenimports = ['camera', 'one_euro', 'subject_lock', 'preview_server', 'hand_tracker']
 tmp_ret = collect_all('mediapipe')
 datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
 tmp_ret = collect_all('pygrabber')

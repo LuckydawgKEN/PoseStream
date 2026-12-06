@@ -77,3 +77,5 @@ graphify-out/
 PoseStream_v0.20.1/
 python/.venv*/
 unity-project/Library/
+PoseStream_v0.21.0/
+python/benchmark/clips/
