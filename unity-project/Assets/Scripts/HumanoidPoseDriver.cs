@@ -45,9 +45,15 @@ public class HumanoidPoseDriver : MonoBehaviour
     public bool wristUseTorsoOffset = false;
     [Tooltip("Most a finger segment may bend away from the avatar's relaxed pose, in degrees.")]
     public float maxFingerAngle = 110f;
-    [Tooltip("Seconds without a hand before its fingers relax back to the idle pose.")]
+    [Tooltip("Seconds without a hand before it starts blending back to the idle pose.")]
     public float handLostRelaxAfter = 0.4f;
-    [Range(0.5f, 20f)] public float relaxSpeed = 4f;
+    [Tooltip("Seconds for a newly detected hand to blend in. A hand is usually first found already raised, so without this the palm SNAPS ~80 deg into place in 3-4 frames (measured in a recorded take).")]
+    public float handBlendIn = 0.45f;
+    [Tooltip("Seconds to blend back to the idle pose once the hand is lost.")]
+    public float handBlendOut = 0.6f;
+    [Range(1f, 30f)] public float wristSmooth = 8f;
+    [Tooltip("Fastest the wrist may turn, degrees per second.")]
+    public float maxWristSpeed = 360f;
 
     [Header("Root motion (whole body travels with you)")]
     [Tooltip("Move the whole avatar as you move around, instead of pinning the hips in one spot.")]
@@ -124,7 +130,8 @@ public class HumanoidPoseDriver : MonoBehaviour
     // finger direction is expressed in the human palm basis, carried into the
     // avatar palm basis, and the segment is swung to point that way. Nothing
     // depends on when the hand was first seen or on how the wrist is rolled.
-    class FSeg { public Transform bone; public int a, b; public Quaternion restLocal; public Vector3 restDirHB; }
+    class FSeg { public Transform bone; public int a, b; public Quaternion restLocal; public Vector3 restDirHB;
+                 public Quaternion target; public bool hasTarget; }
     class HandRig
     {
         public Transform hand;
@@ -132,6 +139,10 @@ public class HumanoidPoseDriver : MonoBehaviour
         public Quaternion basisLocal = Quaternion.identity;   // avatar palm basis, hand-bone space
         public Quaternion handRestLocal = Quaternion.identity;
         public float lastSeen = -999f;
+        public float clock;                 // own time base: deterministic, and testable headless
+        public float weight;                // 0 = idle pose, 1 = fully tracked
+        public Quaternion wristTarget; public bool hasWristTarget;
+        public float rollDeg;               // last wrist roll, for continuity across the +-180 seam
         public bool ok;
     }
     HandRig lRig, rRig;
@@ -290,12 +301,13 @@ public class HumanoidPoseDriver : MonoBehaviour
     void ApplyPalmHand(HandRig r, LM[] h, float dt)
     {
         if (r == null || !r.ok) return;
+        r.clock += dt;
         bool seen = h != null && h.Length >= 21;
         if (seen)
         {
+            r.lastSeen = r.clock;
             // human palm basis, from wrist(0), index MCP(5), middle MCP(9), pinky MCP(17)
             Quaternion bh = PalmBasis(V(h[9]) - V(h[0]), V(h[5]) - V(h[17]));
-            float k = Mathf.Clamp01(dt * fingerSmooth);
 
             if (driveWrist && r.hand.parent != null && (torsoOffsetSet || !wristUseTorsoOffset))
             {
@@ -310,10 +322,19 @@ public class HumanoidPoseDriver : MonoBehaviour
                 Vector3 axis = Quaternion.Inverse(parentRot) * (r.hand.position - r.hand.parent.position);
                 Quaternion delta = targetLocal * Quaternion.Inverse(r.handRestLocal);   // in forearm space
                 SwingTwist(delta, axis, out Quaternion swing, out Quaternion twist);
-                twist = Quaternion.RotateTowards(Quaternion.identity, twist, maxWristRoll);
+                // Roll as a signed angle, unwrapped to stay next to last frame's.
+                // Near +-180 the same palm can read as +179 or -179; clamping each
+                // reading independently flipped the target between +limit and
+                // -limit, a 240 deg jump. Unwrap first, then clamp.
+                Vector3 an = axis.normalized;
+                float roll = 2f * Mathf.Atan2(Vector3.Dot(new Vector3(twist.x, twist.y, twist.z), an), twist.w) * Mathf.Rad2Deg;
+                roll = r.rollDeg + Mathf.DeltaAngle(r.rollDeg, roll);
+                roll = Mathf.Clamp(roll, -maxWristRoll, maxWristRoll);
+                r.rollDeg = roll;
+                twist = Quaternion.AngleAxis(roll, an);
                 swing = Quaternion.RotateTowards(Quaternion.identity, swing, maxWristAngle);
-                targetLocal = swing * twist * r.handRestLocal;
-                r.hand.localRotation = Quaternion.Slerp(r.hand.localRotation, targetLocal, k);
+                r.wristTarget = swing * twist * r.handRestLocal;
+                r.hasWristTarget = true;
             }
 
             Quaternion toHandSpace = r.basisLocal * Quaternion.Inverse(bh);
@@ -323,17 +344,34 @@ public class HumanoidPoseDriver : MonoBehaviour
                 if (d.sqrMagnitude < 1e-10f) continue;
                 Quaternion swing = Quaternion.FromToRotation(s.restDirHB, toHandSpace * d.normalized);
                 swing = Quaternion.RotateTowards(Quaternion.identity, swing, maxFingerAngle);
-                s.bone.rotation = Quaternion.Slerp(s.bone.rotation, r.hand.rotation * (swing * s.restLocal), k);
+                s.target = swing * s.restLocal;          // hand-bone space
+                s.hasTarget = true;
             }
-            r.lastSeen = Time.time;
+            r.weight = Mathf.MoveTowards(r.weight, 1f, dt / Mathf.Max(handBlendIn, 1e-3f));
         }
-        else if (Time.time - r.lastSeen > handLostRelaxAfter)
+        else if (r.clock - r.lastSeen > handLostRelaxAfter)
         {
-            // hand gone: ease back to the idle pose instead of freezing mid-gesture
-            float k = Mathf.Clamp01(dt * relaxSpeed);
-            if (driveWrist) r.hand.localRotation = Quaternion.Slerp(r.hand.localRotation, r.handRestLocal, k);
-            foreach (var s in r.segs)
-                s.bone.rotation = Quaternion.Slerp(s.bone.rotation, r.hand.rotation * s.restLocal, k);
+            r.rollDeg = Mathf.MoveTowards(r.rollDeg, 0f, 180f * dt);   // forget the roll as the hand relaxes
+            // hand gone: fade from its LAST tracked pose back to idle, instead of
+            // freezing mid-gesture -- and so re-acquiring starts from where it is
+            r.weight = Mathf.MoveTowards(r.weight, 0f, dt / Mathf.Max(handBlendOut, 1e-3f));
+        }
+
+        // Eased blend between the idle pose and the tracked pose. Ease-in/out so
+        // the palm accelerates into the wave and settles, rather than jumping.
+        float w = Mathf.SmoothStep(0f, 1f, r.weight);
+        if (driveWrist && r.hasWristTarget)
+        {
+            Quaternion goal = Quaternion.Slerp(r.handRestLocal, r.wristTarget, w);
+            Quaternion next = Quaternion.Slerp(r.hand.localRotation, goal, Mathf.Clamp01(dt * wristSmooth));
+            r.hand.localRotation = Quaternion.RotateTowards(r.hand.localRotation, next, maxWristSpeed * dt);
+        }
+        float kf = Mathf.Clamp01(dt * fingerSmooth);
+        foreach (var s in r.segs)
+        {
+            if (!s.hasTarget) continue;
+            Quaternion goalLocal = Quaternion.Slerp(s.restLocal, s.target, w);
+            s.bone.rotation = Quaternion.Slerp(s.bone.rotation, r.hand.rotation * goalLocal, kf);
         }
     }
 

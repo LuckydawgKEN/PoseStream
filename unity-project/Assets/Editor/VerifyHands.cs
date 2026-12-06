@@ -60,6 +60,7 @@ public static class VerifyHands
         if (lRig == null || rRig == null) { Fail("palm rigs not built (palmRelativeFingers off?)"); return; }
         var apply = T.GetMethod("ApplyPalmHand", F);
         var calibrate = T.GetMethod("Calibrate", F);
+        if (Arg("-smooth") != null) { Smoothness(drv, T, packetT, path, lRig, rRig, apply, calibrate); return; }
 
         // avatar rest-pose palm-side signs, before anything is driven
         float restL = AvatarCurl(lRig), restR = AvatarCurl(rRig);
@@ -251,6 +252,66 @@ public static class VerifyHands
             UnityEngine.Object.DestroyImmediate(rt); UnityEngine.Object.DestroyImmediate(tex);
         }
         UnityEngine.Object.DestroyImmediate(go);
+    }
+
+    // Real-time replay (one packet per 1/30 s frame, one apply each) measuring how
+    // far the wrist turns per frame: the "snap" shows up as big single-frame steps.
+    static void Smoothness(HumanoidPoseDriver drv, Type T, Type packetT, string path,
+                           object lRig, object rRig, MethodInfo apply, MethodInfo calibrate)
+    {
+        if (Arg("-smooth") == "old")
+        {   // reproduce v0.21.0's first build: no blend-in, fast smoothing, no speed cap
+            drv.handBlendIn = 0.0001f; drv.handBlendOut = 0.0001f; drv.wristSmooth = 14f; drv.maxWristSpeed = 1e6f;
+        }
+        var armSegs = (System.Collections.IList)T.GetField("armSegs", F).GetValue(drv);
+        Transform lh = (Transform)lRig.GetType().GetField("hand").GetValue(lRig);
+        Transform rh = (Transform)rRig.GetType().GetField("hand").GetValue(rRig);
+        var steps = new System.Collections.Generic.List<float>();
+        var rollL = new System.Collections.Generic.List<float>();
+        var tgtStep = new System.Collections.Generic.List<float>();
+        Quaternion prevT = Quaternion.identity;
+        Quaternion pl = lh.localRotation, pr = rh.localRotation;
+        bool cal = false;
+        foreach (string line in File.ReadLines(path))
+        {
+            if (string.IsNullOrWhiteSpace(line)) continue;
+            object p = JsonUtility.FromJson(line, packetT);
+            var pose = (Array)packetT.GetField("pose").GetValue(p);
+            if (!cal) { if (pose != null && pose.Length >= 33) { calibrate.Invoke(drv, new[] { p }); cal = true; } else continue; }
+            if (pose != null && pose.Length >= 33)
+                foreach (var sg in armSegs)
+                {
+                    var st = sg.GetType();
+                    var bone = (Transform)st.GetField("bone").GetValue(sg);
+                    Vector3 cur = V(pose.GetValue((int)st.GetField("b").GetValue(sg))) - V(pose.GetValue((int)st.GetField("a").GetValue(sg)));
+                    if (cur.sqrMagnitude < 1e-8f) continue;
+                    bone.rotation = Quaternion.FromToRotation((Vector3)st.GetField("restDir").GetValue(sg), cur.normalized)
+                                    * (Quaternion)st.GetField("restRot").GetValue(sg);
+                }
+            apply.Invoke(drv, new object[] { lRig, packetT.GetField("lhand").GetValue(p), 1f / 30f });
+            apply.Invoke(drv, new object[] { rRig, packetT.GetField("rhand").GetValue(p), 1f / 30f });
+            steps.Add(Quaternion.Angle(pl, lh.localRotation)); steps.Add(Quaternion.Angle(pr, rh.localRotation));
+            var rt = lRig.GetType();
+            rollL.Add((float)rt.GetField("rollDeg").GetValue(lRig));
+            var wt = (Quaternion)rt.GetField("wristTarget").GetValue(lRig);
+            tgtStep.Add(Quaternion.Angle(prevT, wt)); prevT = wt;
+            pl = lh.localRotation; pr = rh.localRotation;
+        }
+        var sb = new System.Text.StringBuilder();
+        for (int i = 40; i < Math.Min(rollL.Count, 160); i++) sb.Append($"{i}:{rollL[i]:F0}/{tgtStep[i]:F0} ");
+        Debug.Log("###SMOOTH### L roll/targetStep " + sb);
+        // direction reversals of the target roll between consecutive frames (noise flips, motion doesn't)
+        int rev = 0, mv = 0;
+        for (int i = 2; i < rollL.Count; i++)
+        {
+            float d1 = rollL[i - 1] - rollL[i - 2], d2 = rollL[i] - rollL[i - 1];
+            if (Mathf.Abs(d1) > 3 && Mathf.Abs(d2) > 3) { mv++; if (Mathf.Sign(d1) != Mathf.Sign(d2)) rev++; }
+        }
+        Debug.Log($"###SMOOTH### roll moves>3deg twice in a row={mv} of which reversals={rev}");
+        steps.Sort();
+        int n = steps.Count;
+        Debug.Log($"###SMOOTH### mode={Arg("-smooth")} wrist deg/frame: p50={steps[n / 2]:F2} p95={steps[(int)(n * .95f)]:F2} " +
+                  $"p99={steps[(int)(n * .99f)]:F2} max={steps[n - 1]:F1} frames>10deg={steps.FindAll(x => x > 10).Count} frames>15deg={steps.FindAll(x => x > 15).Count}");
     }
 
     static float WristBend(object rig)
