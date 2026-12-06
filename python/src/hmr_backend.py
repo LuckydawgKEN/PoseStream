@@ -85,6 +85,7 @@ class HmrBackend:
         from instanthmr import InstantHMR
         from instanthmr.smoothing import PoseFilter
         self.hmr = InstantHMR(model_path, device=device, pose_filter=PoseFilter("one-euro"))
+        self.hmr.with_mesh = False          # PoseStream needs the joints, not the mesh
         self.hmr.warmup()
         self.device = device
         self.provider = self.hmr.provider

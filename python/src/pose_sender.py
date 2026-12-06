@@ -84,7 +84,7 @@ for _a in sys.argv[1:]:
     _tokens.append(_a)
 
 _FLAGS  = ("nowindow", "nopreview", "fullhands", "lite", "full", "nodepthfix", "depthimg", "nojumpfix",
-           "hmr", "hmrdml", "hmrcuda", "mphands")
+           "hmr", "hmrdml", "hmrcuda", "mphands", "hmrhands")
 _is_res = lambda t: re.fullmatch(r"\d+x\d+", t.lower()) is not None
 _known  = lambda t: (t.lower() in ("split", "holistic") or t.lower() in _FLAGS
                      or _is_res(t) or t.isdigit())
@@ -249,10 +249,17 @@ if "hmr" in ARG_FLAGS and BACKEND == "split":
     except Exception as _e:
         print(f"GPU mode unavailable ({_e}) - using MediaPipe")
         hmr_backend = None
-# In GPU mode the hands come from InstantHMR unless "mphands" asks for MediaPipe's.
-USE_MP_HANDS = hand_tracker is not None and (hmr_backend is None or "mphands" in ARG_FLAGS)
-print("hands: " + ("InstantHMR (GPU)" if (hmr_backend and not USE_MP_HANDS) else
+# Hands in GPU mode are HYBRID (v0.24.1): MediaPipe's hand model whenever it
+# finds the hand -- it captures single fingers and the palm's roll, which
+# InstantHMR's whole-body hands cannot (a lone middle finger, a wrist turn) --
+# and InstantHMR's hand only where MediaPipe misses, so coverage stays ~100%.
+# "hmrhands" = InstantHMR hands only (v0.24.0 behaviour).
+USE_MP_HANDS = hand_tracker is not None and (hmr_backend is None or "hmrhands" not in ARG_FLAGS)
+HMR_FILLS_HANDS = hmr_backend is not None
+print("hands: " + ("hybrid: MediaPipe crops, InstantHMR fills gaps" if (USE_MP_HANDS and HMR_FILLS_HANDS) else
+                   "InstantHMR (GPU)" if HMR_FILLS_HANDS else
                    "pose-guided crops" if hand_tracker else "full-frame search"))
+hand_src = {"mp": 0, "hmr": 0}
 
 
 class _Pt:
@@ -565,7 +572,8 @@ try:
             sh_w = float(np.linalg.norm(pnf[L_SH] - pnf[R_SH]))
             payload["root"] = {"x": round(float(hip_mid[0]), 4),
                                "y": round(float(hip_mid[1]), 4),
-                               "s": round(sh_w, 4)}
+                               "s": round(sh_w, 4),
+                               "a": round(w / h, 4)}     # frame aspect, to turn image heights into metres
             for a, b in BODY_CONNECTIONS:
                 cv2.line(frame, pts[a], pts[b], (0,200,255), 2)
             # neck line: shoulders-midpoint -> nose
@@ -605,10 +613,6 @@ try:
             if not body_present:
                 hmr_backend.collect()
                 hmr_res = None
-            if not USE_MP_HANDS and body_present and hmr_res is not None:
-                for key, j3, j2 in (("lhand", hmr_res.lhand, hmr_res.lhand2d), ("rhand", hmr_res.rhand, hmr_res.rhand2d)):
-                    hands[key]["world"] = [_Pt(*p) for p in j3]
-                    hands[key]["img"] = [(float(q[0]), float(q[1])) for q in j2]
         if USE_MP_HANDS:
             _pimg = flat(result.pose_landmarks) if (body_present and result.pose_landmarks) else None
             obs = hand_tracker.collect(_pimg, vis if body_present else None)
@@ -626,6 +630,17 @@ try:
                 if b is not None:
                     _bpts = hand_tracker._box_corners(b).astype(np.int32)
                     cv2.polylines(frame, [_bpts], True, col, 1)
+
+        # GPU mode: InstantHMR fills any hand MediaPipe did not find this frame
+        if HMR_FILLS_HANDS and body_present and hmr_res is not None:
+            for key, j3, j2 in (("lhand", hmr_res.lhand, hmr_res.lhand2d), ("rhand", hmr_res.rhand, hmr_res.rhand2d)):
+                if hands[key]["world"]:
+                    hand_src["mp"] += 1
+                    continue
+                hands[key]["world"] = [_Pt(*p) for p in j3]
+                hands[key]["img"] = [(float(q[0]), float(q[1])) for q in j2]
+                hands[key]["color"] = (80, 220, 80)          # green = filled by InstantHMR
+                hand_src["hmr"] += 1
 
         # If Holistic missed a hand (wrist/arm out of frame), scan the whole
         # frame with the standalone hand model and fill the gap.
@@ -750,7 +765,8 @@ finally:
     print(f"SUMMARY frames={totals['frames']} proc_fps={totals['frames']/max(_dt,1e-6):.1f} "
           f"body={100*totals['body']/_n:.1f}% lhand={100*totals['lhand']/_n:.1f}% "
           f"rhand={100*totals['rhand']/_n:.1f}%"
-          + (f" label_agree={hand_tracker.label_agree}" if hand_tracker else ""))
+          + (f" label_agree={hand_tracker.label_agree}" if hand_tracker else "")
+          + (f" hand_source mp/hmr={hand_src['mp']}/{hand_src['hmr']}" if HMR_FILLS_HANDS else ""))
     if _out_writer is not None:
         _out_writer.release()
     if preview is not None:

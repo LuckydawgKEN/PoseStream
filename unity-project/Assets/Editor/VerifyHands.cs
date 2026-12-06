@@ -358,6 +358,7 @@ public static class VerifyHands
         int n = 0, inside = 0, frames = 0;
         var footTilt = new System.Collections.Generic.List<float>();
         var elbowTwist = new System.Collections.Generic.List<float>();
+        int airFrames = 0; float maxLift = 0f, y0 = drv.transform.position.y; var liftTrace = new System.Text.StringBuilder();
         float slide = 0f; int slideFrames = 0; Vector3 plf = Vector3.zero, prf = Vector3.zero; bool havePrevFeet = false;
         var wristRoll = new System.Collections.Generic.List<float>();
         var hingeL = T.GetField("lHinge", F).GetValue(drv); var hingeR = T.GetField("rHinge", F).GetValue(drv);
@@ -374,6 +375,10 @@ public static class VerifyHands
             if (!cal) { calibrate.Invoke(drv, new[] { p }); cal = true; lfRest = lf.rotation; rfRest = rf.rotation; }
             applyPacket.Invoke(drv, new object[] { p, 1f / 30f });
             frames++;
+            if (drv.IsAirborne) airFrames++;
+            float lift = drv.transform.position.y - y0;
+            if (frames > 30) maxLift = Mathf.Max(maxLift, lift);
+            if (n >= 95 && n <= 130) liftTrace.Append($"{n}:{100 * lift:F0}{(drv.IsAirborne ? "*" : "")} ");
             // same elliptical torso test the driver uses (no clearance): is anything still inside?
             Vector3 b = hips.position, t = chest.position, up = (t - b).normalized;
             Vector3 lat = Vector3.ProjectOnPlane(lu.position - ru.position, up).normalized, fw = Vector3.Cross(lat, up);
@@ -423,6 +428,7 @@ public static class VerifyHands
         footTilt.Sort(); elbowTwist.Sort(); wristRoll.Sort();
         Func<System.Collections.Generic.List<float>, string> md = l => l.Count == 0 ? "-" : $"median={l[l.Count / 2]:F1} p90={l[(int)(l.Count * .9f)]:F1} (n={l.Count})";
         Debug.Log($"###REPLAY### {tag}: elbow twist deg {md(elbowTwist)} | hand-bone roll deg {md(wristRoll)}");
+        Debug.Log($"###REPLAY### {tag}: airborne frames={airFrames} max body lift={100 * maxLift:F1} cm | lift cm (frame:cm, *=airborne) {liftTrace}");
         Debug.Log($"###REPLAY### {tag}: planted-foot slide = {(slideFrames > 0 ? 1000f * slide / slideFrames : 0):F1} mm/frame over {slideFrames} frames (total {100f * slide:F0} cm)");
         Debug.Log($"###REPLAY### {tag}: frames={frames} arm-in-torso frames={inside} ({100f * inside / Math.Max(frames, 1):F1}%) " +
                   $"planted-foot tilt from standing deg: median={(footTilt.Count > 0 ? footTilt[footTilt.Count / 2] : 0):F1} p90={(footTilt.Count > 0 ? footTilt[(int)(footTilt.Count * .9f)] : 0):F1}");

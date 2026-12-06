@@ -36,7 +36,7 @@ class HMRPrediction:
     shape_params: np.ndarray            # (45,) MHR identity coefficients
     focal_length: float                 # pixels, the camera the 3D is expressed in
     image_shape: tuple[int, int]        # (H, W)
-    vertices_local: np.ndarray          # (18439, 3)
+    vertices_local: np.ndarray | None   # (18439, 3); None when with_mesh is False
 
     @property
     def joints_3d_cam(self) -> np.ndarray:
@@ -153,8 +153,12 @@ class InstantHMR:
         outs = self._estimate_fit(image_rgb, boxes, f) if self.n_crops else self._estimate(image_rgb, boxes, f)
         if self.pose_filter is not None:
             outs["mhr_params"] = self.pose_filter(boxes, outs["mhr_params"], timestamp)
-        joints_3d, vertices = self.body.run(["joints_3d", "vertices"], {"mhr_params": outs["mhr_params"],
-                                                                        "shape_params": outs["shape_params"]})
+        feeds = {"mhr_params": outs["mhr_params"], "shape_params": outs["shape_params"]}
+        if getattr(self, "with_mesh", True):
+            joints_3d, vertices = self.body.run(["joints_3d", "vertices"], feeds)
+        else:   # PoseStream: joints only -- skips building the 18,439-vertex mesh every frame
+            (joints_3d,) = self.body.run(["joints_3d"], feeds)
+            vertices = [None] * len(boxes)
         confidences = confidences if confidences is not None else [1.0] * len(boxes)
         return [HMRPrediction(bbox=boxes[i], confidence=float(confidences[i]), joints_2d=outs["joints_2d"][i],
                               joints_3d_local=joints_3d[i], cam_trans=outs["cam_trans"][i],

@@ -67,6 +67,19 @@ public class HumanoidPoseDriver : MonoBehaviour
     [Tooltip("Most the forearm may roll, degrees.")]
     public float maxForearmRoll = 90f;
 
+    [Header("Jump (v0.24.1)")]
+    [Tooltip("Lift the avatar when your hips rise above where they would be standing at your current distance. The floor and foot locks pause while airborne, so a jump is not pinned to the ground.")]
+    public bool detectJumps = true;
+    [Tooltip("Hip rise (metres) above the standing estimate that counts as leaving the ground.")]
+    public float jumpEnter = 0.07f;
+    [Tooltip("Hip rise (metres) below which you have landed.")]
+    public float jumpExit = 0.035f;
+    [Tooltip("How far the avatar is lifted per metre of measured hip rise.")]
+    public float jumpScale = 1.0f;
+    /// <summary>True while a jump is in progress.</summary>
+    public bool IsAirborne => airborne;
+    bool airborne; float jumpLift, takeoffY;
+
     [Header("Feet (v0.22)")]
     [Tooltip("Keep a planted foot flat at its standing angle. Toe landmarks are the least reliable thing the body model tracks (confidence ~0.3-0.5 from a webcam) and steering a standing foot with them made the avatar stand on tiptoe.")]
     public bool flatFeetWhenPlanted = true;
@@ -139,7 +152,7 @@ public class HumanoidPoseDriver : MonoBehaviour
     [Serializable] class Vec { public float x, y, z; }
     // Where the person IS in the camera frame (0..1) + how big they look.
     // s = shoulder width; bigger means closer to the camera.
-    [Serializable] class Root { public float x, y, s; }
+    [Serializable] class Root { public float x, y, s, a; }   // a = frame aspect (w/h), 0 from older senders
     [Serializable] class Packet { public long t; public LM[] pose; public Vec neck; public Root root; public LM[] lhand; public LM[] rhand; }
 
     // ---- networking (own thread; blocking Receive never freezes Unity) ----
@@ -771,7 +784,23 @@ public class HumanoidPoseDriver : MonoBehaviour
             off.x = Mathf.Clamp(off.x, -maxOffsetX, maxOffsetX);
             off.y = Mathf.Clamp(off.y, -maxOffsetY, maxOffsetY);
             off.z = Mathf.Clamp(off.z, -maxOffsetZ, maxOffsetZ);
-            if (lockRootWhenPlanted)
+            // ---- jump: hips higher in the image than standing would put them.
+            // Perspective scales the hip's offset from the image centre with
+            // apparent size, so walking toward/away from the camera is not a jump.
+            float rise = 0f;
+            if (detectJumps)
+            {
+                float aspect = p.root.a > 0.1f ? p.root.a : 16f / 9f;
+                float swM = (V(p.pose[11]) - V(p.pose[12])).magnitude;                 // shoulder width, metres
+                float yStand = 0.5f + (restRootY - 0.5f) * (p.root.s / restRootS);      // where standing hips would be
+                rise = (yStand - p.root.y) / aspect / p.root.s * swM;                   // image height -> metres
+                if (!airborne && rise > jumpEnter) { airborne = true; if (jumpLift <= 0.005f) takeoffY = transform.position.y; }
+                else if (airborne && rise < jumpExit) airborne = false;
+            }
+            else airborne = false;
+            jumpLift = Mathf.Lerp(jumpLift, airborne ? Mathf.Max(0f, rise) * jumpScale : 0f, Damp(20f, frameDt));
+
+            if (lockRootWhenPlanted && !airborne)
             {
                 // feet planted & still -> only follow once past a dead zone
                 Vector3 la = V(p.pose[27]), ra = V(p.pose[28]);
@@ -798,6 +827,14 @@ public class HumanoidPoseDriver : MonoBehaviour
             // pull against each other every frame, so the body settled on a blend
             // of both targets and the planted foot never reached the floor.
             if (groundLock && ankleRestSet) rootTarget.y = transform.position.y;
+            if (airborne || jumpLift > 0.005f)
+            {
+                // in the air: height comes from the measured rise, not the floor
+                Vector3 pos = transform.position;
+                pos.y = takeoffY + jumpLift;
+                transform.position = pos;
+                rootTarget.y = pos.y;
+            }
             transform.position = Vector3.Lerp(transform.position, rootTarget,
                                               Damp(moveSmooth, frameDt));
         }
@@ -851,7 +888,7 @@ public class HumanoidPoseDriver : MonoBehaviour
         // settle the body only after we know where they ended up. We push the
         // whole avatar up/down until the LOWEST foot sits back at standing height
         // above the floor -- so he plants instead of floating or sinking.
-        if (groundLock && ankleRestSet && lFootT != null && rFootT != null)
+        if (groundLock && ankleRestSet && lFootT != null && rFootT != null && !airborne && jumpLift <= 0.005f)
         {
             float lowest  = Mathf.Min(lFootT.position.y, rFootT.position.y);
             float desired = groundY + ankleRestHeight;
@@ -864,7 +901,8 @@ public class HumanoidPoseDriver : MonoBehaviour
         // ---------------- FOOT LOCK (v0.23) ----------------
         // After everything else: a planted, still foot keeps its world position.
         // Leg-angle jitter used to swing the feet around under the hips.
-        if (footLockIK && driveLegs) { FootLock(true, p); FootLock(false, p); }
+        if (airborne) { lPin.on = false; rPin.on = false; lPin.w = 0f; rPin.w = 0f; }   // never pin a foot mid-jump
+        else if (footLockIK && driveLegs) { FootLock(true, p); FootLock(false, p); }
     }
 
     [Header("Foot lock (v0.23)")]
