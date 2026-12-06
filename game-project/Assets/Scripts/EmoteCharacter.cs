@@ -62,6 +62,16 @@ public class EmoteCharacter : MonoBehaviour
     public float cameraDistance = 4.2f;
     public float cameraHeight = 1.7f;
     public float orbitSpeed = 140f;
+    [Tooltip("Right-drag up/down tilts between these angles (degrees). Negative looks up from below the shoulder.")]
+    public float minPitch = -10f, maxPitch = 75f;
+    [Tooltip("Mouse wheel zooms between these distances (metres).")]
+    public float minDistance = 1.2f, maxDistance = 12f;
+    public float zoomSpeed = 1.2f;
+
+    // Set by the -demo mode (JumpSelfTest) to play the game without a keyboard.
+    [HideInInspector] public Vector2 scriptedMove;
+    [HideInInspector] public bool scriptedRun;
+    [HideInInspector] public float scriptedOrbit;
 
     public string CurrentEmote { get; private set; }
     public bool IsEmoting { get { return emoteEndsAt > Time.time; } }
@@ -77,7 +87,7 @@ public class EmoteCharacter : MonoBehaviour
     Animator anim;
     CharacterController cc;
     AnimatorOverrideController overrides;
-    float yaw, vSpeed, turnVel, emoteEndsAt;
+    float yaw, pitch = 12f, vSpeed, turnVel, emoteEndsAt;
     bool runToggled;
     static readonly int SpeedHash = Animator.StringToHash("Speed");
     static readonly int EmoteHash = Animator.StringToHash("Emote");
@@ -142,15 +152,15 @@ public class EmoteCharacter : MonoBehaviour
     {
         // Standing still during an emote: a captured performance looks wrong
         // sliding across the floor, and the whole point is to watch it.
-        bool shift = Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift);
+        bool shift = scriptedRun || Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift);
         if (!holdToRun && (Input.GetKeyDown(KeyCode.LeftShift) || Input.GetKeyDown(KeyCode.RightShift)))
             runToggled = !runToggled;
 
         Vector3 wish = Vector3.zero;
         if (!IsEmoting)
         {
-            float h = (Input.GetKey(KeyCode.A) ? -1 : 0) + (Input.GetKey(KeyCode.D) ? 1 : 0);
-            float v = (Input.GetKey(KeyCode.S) ? -1 : 0) + (Input.GetKey(KeyCode.W) ? 1 : 0);
+            float h = scriptedMove.x + (Input.GetKey(KeyCode.A) ? -1 : 0) + (Input.GetKey(KeyCode.D) ? 1 : 0);
+            float v = scriptedMove.y + (Input.GetKey(KeyCode.S) ? -1 : 0) + (Input.GetKey(KeyCode.W) ? 1 : 0);
             Vector3 fwd = Quaternion.Euler(0, yaw, 0) * Vector3.forward;
             Vector3 right = Quaternion.Euler(0, yaw, 0) * Vector3.right;
             wish = Vector3.ClampMagnitude(fwd * v + right * h, 1f);
@@ -201,12 +211,28 @@ public class EmoteCharacter : MonoBehaviour
     void AimCamera()
     {
         if (cameraRig == null) return;
-        // Right mouse orbits; the demo is meant to be watched from any angle.
-        if (Input.GetMouseButton(1)) yaw += Input.GetAxis("Mouse X") * orbitSpeed * Time.deltaTime;
+        // Right-drag orbits all the way round and tilts up and down; the wheel
+        // zooms. An emote is meant to be watched from any angle, close up or
+        // from across the arena. Yaw also steers WASD, so "forward" is always
+        // away from the camera.
+        if (Input.GetMouseButton(1))
+        {
+            yaw += Input.GetAxis("Mouse X") * orbitSpeed * Time.deltaTime;
+            pitch -= Input.GetAxis("Mouse Y") * orbitSpeed * Time.deltaTime;
+            pitch = Mathf.Clamp(pitch, minPitch, maxPitch);
+        }
+        yaw += scriptedOrbit * Time.deltaTime;
+        float wheel = Input.mouseScrollDelta.y;
+        if (Mathf.Abs(wheel) > 0.01f)
+            // Multiplicative, so each notch feels the same near and far.
+            cameraDistance = Mathf.Clamp(cameraDistance * Mathf.Pow(1f / (1f + 0.1f * zoomSpeed), wheel),
+                                         minDistance, maxDistance);
 
         Vector3 focus = transform.position + Vector3.up * cameraHeight;
-        Vector3 back = Quaternion.Euler(0, yaw, 0) * Vector3.back;
-        cameraRig.position = focus + back * cameraDistance + Vector3.up * 0.35f;
-        cameraRig.rotation = Quaternion.LookRotation(focus - cameraRig.position, Vector3.up);
+        Vector3 pos = focus + Quaternion.Euler(pitch, yaw, 0) * Vector3.back * cameraDistance;
+        // Never dip below the floor when tilted low.
+        pos.y = Mathf.Max(pos.y, transform.position.y + 0.15f);
+        cameraRig.position = pos;
+        cameraRig.rotation = Quaternion.LookRotation(focus - pos, Vector3.up);
     }
 }

@@ -116,9 +116,9 @@ public class GameHud : MonoBehaviour
         string runHint = (character != null && character.CanRun)
             ? (character.holdToRun ? "Shift  run" : "Shift  toggle run")
             : "Shift  run (no run clip)";
-        var c1 = Label("C1", ctrl.transform, "WASD  move      " + runHint, 17, Muted, TextAnchor.UpperLeft);
+        var c1 = Label("C1", ctrl.transform, "WASD  move      " + runHint + "      Esc  cancel", 17, Muted, TextAnchor.UpperLeft);
         Place(c1.gameObject, new Vector2(0, 1), new Vector2(0, 1), new Vector2(22, -20), new Vector2(360, 24));
-        var c2 = Label("C2", ctrl.transform, "Right-drag  orbit      Esc  cancel", 17, Muted, TextAnchor.UpperLeft);
+        var c2 = Label("C2", ctrl.transform, "Right-drag  look around      Wheel  zoom", 17, Muted, TextAnchor.UpperLeft);
         Place(c2.gameObject, new Vector2(0, 1), new Vector2(0, 1), new Vector2(22, -48), new Vector2(360, 24));
         string jumpHint = (character != null && character.CanJump) ? "Space  jump      " : "";
         var c3 = Label("C3", ctrl.transform, jumpHint + "Number keys  emote", 17, Muted, TextAnchor.UpperLeft);

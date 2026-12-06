@@ -75,8 +75,29 @@ public static class PoseStreamPipeline
         if (imp.resampleCurves) { imp.resampleCurves = false; changed = true; }
 
         if (changed) imp.SaveAndReimport();
+
+        // Mixamo skins carry their textures packed inside the FBX, and Unity
+        // leaves the materials blank until they are extracted to real files.
+        // Extracting next to the model (Textures/<model>/) lets the importer's
+        // name search find them, so swapping the character needs no manual
+        // material work.
+        if (isCharacter) ExtractTextures(path, imp, log);
         log.AppendLine((changed ? "set  " : "ok   ") + path);
         return true;
+    }
+
+    static void ExtractTextures(string path, ModelImporter imp, StringBuilder log)
+    {
+        string dir = Path.GetDirectoryName(path).Replace(Path.DirectorySeparatorChar, '/') + "/Textures/"
+                     + Path.GetFileNameWithoutExtension(path);
+        if (Directory.Exists(dir) && Directory.GetFiles(dir).Length > 0) return;   // done before
+        Directory.CreateDirectory(dir);
+        if (!imp.ExtractTextures(dir)) { log.AppendLine("     no packed textures in " + path); return; }
+        AssetDatabase.Refresh();
+        imp.materialLocation = ModelImporterMaterialLocation.InPrefab;
+        imp.materialSearch = ModelImporterMaterialSearch.Everywhere;
+        imp.SaveAndReimport();
+        log.AppendLine("     textures extracted to " + dir);
     }
 
     /// <summary>Batchmode entry: configure, then report what Unity made of each file.</summary>

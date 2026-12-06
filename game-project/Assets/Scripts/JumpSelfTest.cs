@@ -21,7 +21,10 @@ public class JumpSelfTest : MonoBehaviour
     {
         bool on = false;
         foreach (var a in System.Environment.GetCommandLineArgs())
+        {
             if (a == "-selftest") on = true;
+            if (a == "-demo") { StartCoroutine(Demo()); enabled = false; return; }
+        }
         if (!on) { enabled = false; return; }
 
         ec = Object.FindFirstObjectByType<EmoteCharacter>();
@@ -66,5 +69,27 @@ public class JumpSelfTest : MonoBehaviour
             armed = false;
             Application.Quit();
         }
+    }
+
+    /// <summary>"-demo": plays the game by itself for a screen recording --
+    /// walk, run, jump, then every emote with the camera circling -- and quits.</summary>
+    System.Collections.IEnumerator Demo()
+    {
+        var c = Object.FindFirstObjectByType<EmoteCharacter>();
+        yield return new WaitForSeconds(1.5f);
+        c.scriptedMove = Vector2.up;  yield return new WaitForSeconds(3f);      // walk
+        c.scriptedRun = true;         yield return new WaitForSeconds(2.5f);    // run
+        c.scriptedRun = false; c.scriptedMove = Vector2.zero;
+        yield return new WaitForSeconds(1f);
+        c.TryJump();                  yield return new WaitForSeconds(2f);      // jump
+        foreach (var e in c.Emotes)
+        {
+            if (e.clip == null) continue;
+            c.Play(e); c.scriptedOrbit = 20f;                                   // circle the emote
+            yield return new WaitForSeconds(e.clip.length + 0.5f);
+            c.scriptedOrbit = 0f;
+            yield return new WaitForSeconds(0.8f);
+        }
+        Application.Quit();
     }
 }

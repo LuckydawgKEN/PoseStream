@@ -69,3 +69,6 @@ PoseStreamGame/
 # Download staging for stock Mixamo clips. The copies that matter live in the
 # game project (mirrored as game-project/Assets/Locomotion/).
 Animations/
+
+# graphify output (regenerate with /graphify)
+graphify-out/

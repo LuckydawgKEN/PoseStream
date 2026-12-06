@@ -72,40 +72,75 @@ eleven times too slow.
 
 ## Step 2 — Blender
 
+### Watching a capture on your own character (preview)
+
+Mixamo serves skins as FBX 6.1, which Blender 5.1 cannot import ("Version 6100
+unsupported"). Convert them once:
+
 ```powershell
-blender --background --factory-startup --python blender\bvh_to_fbx.py -- `
-    --bvh take.bvh --out Wave.fbx --name Wave `
-    --character "C:\Users\Anuvrat\pose stream\Assets\Models\YBot_StandingIdle.fbx"
+.\convert-skins.ps1          # Skins\*.fbx -> Skins\Blender\*.fbx (FBX 7.7)
 ```
 
-It imports the BVH at 0.01 scale (the writer emits centimetres, Blender works in
-metres), renames every bone from `mixamorig_Hips` to `mixamorig:Hips`, optionally
-attaches the character's skinned mesh, and exports FBX.
+Then put the capture on the skin:
 
-`--no-mesh` exports the animation only. That is what `add-emote.ps1` uses: the
-game already has the character, and a copy of the mesh per emote is dead weight
-(2.4 MB with the mesh, 0.8 MB without).
+```powershell
+blender --background --factory-startup --python blender\bvh_to_fbx.py -- `
+    --bvh take.bvh --out Wave_Markerman.fbx --name Wave `
+    --character Skins\Blender\Markerman.fbx
+```
 
-`--trim START END` cuts frames — useful for removing the walk to and from the
-keyboard.
+Open the result with **File → Import → FBX** and press Space.
+
+### For the game
+
+`--no-mesh` exports the animation only, on the capture skeleton. That is what
+`add-emote.ps1` uses: Unity retargets it onto the game's character itself (Step
+3), and a copy of the mesh per emote is dead weight.
+
+The script imports the BVH at 0.01 scale (the writer emits centimetres, Blender
+works in metres) and renames every bone from `mixamorig_Hips` to
+`mixamorig:Hips`. `--trim START END` cuts frames — useful for removing the walk
+to and from the keyboard.
 
 ### The rename is the whole trick
 
 Unity builds a humanoid Avatar by recognising standard bone names. With
 `mixamorig:` names it maps all 65 bones by itself; with `mixamorig_` it does not.
 
-### Why Blender does not retarget
+### How the Blender retarget works, and why the first one drifted
 
-The obvious approach is to constrain a skinned character to the capture inside
-Blender and bake. That was built first, and it drifts: the hips land exactly,
-then the error grows along every chain to about **20 cm by the head**. The cause
-is that Blender's BVH importer builds bones with their Y axis along the bone,
-while the character FBX keeps Mixamo's own bone axes — so copying world
-orientations rotates each bone into the wrong frame.
+The first attempt constrained the skin to the capture (Copy Rotation, world
+space) and baked. The hips landed exactly, then the error grew along every chain
+to about **20 cm by the head**.
 
-It is also unnecessary. **Unity retargets humanoid animation natively**, which
-is the same thing a studio relies on for bought mocap. So Blender's job is
-reduced to converting the format and naming the bones.
+The real cause turned out to be in the capture file itself. The PoseStream
+writer stores each joint's `OFFSET` in its *parent's local frame* (`LeftLeg`
+at `0 40.6 0`, along the thigh), so the BVH rest pose has every bone pointing
+straight up. It isn't a body pose, so any method defined relative to it, or
+one that trusts copied orientations alone, ends up in the wrong frame. A
+rest-relative retarget folded the legs into a seated pose; copied orientations
+needed corrections of up to 110°.
+
+What *is* reliable on every frame is where each joint is. So `retarget()` in
+`bvh_to_fbx.py` takes each bone's captured orientation (for twist), then swings
+it so the bone points exactly from its captured joint to its captured child
+joint. Because every segment is aimed at measured positions instead of being
+built up along the chain, an error at the hips can't grow by the head. Joints stay where the
+skin's own skeleton puts them, so a 2.07 m zombie keeps its proportions; only
+the hips travel, scaled by leg length.
+
+Measured on a 405-frame take, onto Markerman (1.80 m) and Warzombie (2.07 m):
+
+| check | Markerman | Warzombie |
+|---|---|---|
+| bone direction vs captured joints | 0.0° | 0.0° |
+| hips / shoulders facing | 0° / 0.7° | 0° / 0.8° |
+| foot twist | 4.2° | 4.2° |
+| palm twist (finger shapes differ) | 10.1° | 13.1° |
+| lowest sole above floor | ≤ 0.8 cm | ≤ 1.0 cm |
+
+The game still uses Unity's humanoid retargeting rather than this. The Blender
+retarget is for previewing and rendering the capture on a specific character.
 
 ---
 
