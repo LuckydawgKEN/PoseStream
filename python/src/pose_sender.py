@@ -83,7 +83,8 @@ for _a in sys.argv[1:]:
         continue
     _tokens.append(_a)
 
-_FLAGS  = ("nowindow", "nopreview", "fullhands", "lite", "full", "nodepthfix", "depthimg", "nojumpfix")
+_FLAGS  = ("nowindow", "nopreview", "fullhands", "lite", "full", "nodepthfix", "depthimg", "nojumpfix",
+           "hmr", "hmrdml", "hmrcuda", "mphands")
 _is_res = lambda t: re.fullmatch(r"\d+x\d+", t.lower()) is not None
 _known  = lambda t: (t.lower() in ("split", "holistic") or t.lower() in _FLAGS
                      or _is_res(t) or t.isdigit())
@@ -235,7 +236,31 @@ print(f"backend: {BACKEND}")
 hand_tracker = None
 if BACKEND == "split" and not FULL_HANDS and os.path.exists(HAND_MODEL):
     hand_tracker = HandTracker(HAND_MODEL)
-print("hands: " + ("pose-guided crops" if hand_tracker else "full-frame search"))
+# v0.24 GPU mode: InstantHMR replaces the 3D body and hands (see hmr_backend.py).
+# MediaPipe keeps finding the person. Falls back to plain MediaPipe if no GPU.
+hmr_backend = None
+if "hmr" in ARG_FLAGS and BACKEND == "split":
+    try:
+        from hmr_backend import HmrBackend
+        _dev = "cuda" if "hmrcuda" in ARG_FLAGS else ("dml" if "hmrdml" in ARG_FLAGS else "auto")
+        _hmr_file = os.environ.get("PS_HMR_MODEL", "instanthmr-medium-fit1.onnx")
+        hmr_backend = HmrBackend(res("models", _hmr_file), _dev)
+        print(f"GPU mode: InstantHMR on {hmr_backend.device} ({hmr_backend.provider})")
+    except Exception as _e:
+        print(f"GPU mode unavailable ({_e}) - using MediaPipe")
+        hmr_backend = None
+# In GPU mode the hands come from InstantHMR unless "mphands" asks for MediaPipe's.
+USE_MP_HANDS = hand_tracker is not None and (hmr_backend is None or "mphands" in ARG_FLAGS)
+print("hands: " + ("InstantHMR (GPU)" if (hmr_backend and not USE_MP_HANDS) else
+                   "pose-guided crops" if hand_tracker else "full-frame search"))
+
+
+class _Pt:
+    """(x, y, z) shaped like a MediaPipe landmark."""
+    __slots__ = ("x", "y", "z")
+
+    def __init__(self, x, y, z):
+        self.x, self.y, self.z = x, y, z
 
 
 class _Result:
@@ -301,6 +326,10 @@ NOSE, L_EAR, R_EAR, L_SH, R_SH, L_WRIST, R_WRIST = 0, 7, 8, 11, 12, 15, 16
 # --------------------------------------------------------------------------
 # world-space filters -> smooth the DATA sent to Unity
 f_pose  = OneEuroFilter(min_cutoff=0.8, beta=0.4)
+if hmr_backend is not None:
+    # InstantHMR (fit1) is ~2x jumpier frame to frame than MediaPipe after
+    # filtering (wrist 3.9 vs 2.2 mm): filter its body a little harder.
+    f_pose = OneEuroFilter(min_cutoff=float(os.environ.get("PS_HMR_MINCUT", "0.5")), beta=0.4)
 f_lhand = OneEuroFilter(min_cutoff=1.2, beta=0.6)
 f_rhand = OneEuroFilter(min_cutoff=1.2, beta=0.6)
 # pixel-space filters -> smooth the on-screen DRAWING (this is what kills the
@@ -443,6 +472,7 @@ hand_hold = {"lhand": {"objs": None, "px": None, "t": -1e9},
 # Hand detection rate over each 30-packet log window (fresh detections only,
 # held poses do not count) -- the number to quote when comparing versions.
 hand_seen = {"lhand": 0, "rhand": 0}
+hmr_res = None
 _prev_pose_img, _prev_vis = None, None   # last frame's body, for placing hand crops
 totals = {"frames": 0, "body": 0, "lhand": 0, "rhand": 0, "t0": time.perf_counter()}
 try:
@@ -462,9 +492,11 @@ try:
         mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
         frame_ts += 33
         if BACKEND == "split":
-            if hand_tracker is not None:
+            if USE_MP_HANDS:
                 # hands run in background threads WHILE the body model runs here
                 hand_tracker.submit(rgb, frame_ts, loop_i, _prev_pose_img, _prev_vis)
+            if hmr_backend is not None:
+                hmr_backend.submit(rgb, frame_ts / 1000.0)     # GPU, overlaps the body model below
             result = detect_split(mp_image, frame_ts, loop_i)
         else:
             result = landmarker.detect_for_video(mp_image, frame_ts)
@@ -499,8 +531,9 @@ try:
 
         if body_present:
             totals["body"] += 1
-            raw_w = reject_jumps(xyz(world))
-            if depth_fixer is not None:
+            hmr_res = hmr_backend.collect() if hmr_backend is not None else None
+            raw_w = reject_jumps(hmr_res.body if hmr_res is not None else xyz(world))
+            if depth_fixer is not None and hmr_res is None:     # InstantHMR's 3D is already consistent
                 _pl_img = flat(result.pose_landmarks)
                 _img_px = np.array([[l.x * w, l.y * h] for l in _pl_img], dtype=float)
                 raw_w = depth_fixer(raw_w, vis, _img_px)
@@ -566,7 +599,17 @@ try:
                       "filt": f_rhand, "filt_px": f_rhand_px,
                       "color": (150, 0, 255), "wrist": R_WRIST, "anchored": True},
         }
-        if hand_tracker is not None:
+        if hmr_backend is not None:
+            # box for the NEXT frame's InstantHMR run; drop a pending job if no body
+            hmr_backend.update_box(flat(result.pose_landmarks) if body_present else None, w, h)
+            if not body_present:
+                hmr_backend.collect()
+                hmr_res = None
+            if not USE_MP_HANDS and body_present and hmr_res is not None:
+                for key, j3, j2 in (("lhand", hmr_res.lhand, hmr_res.lhand2d), ("rhand", hmr_res.rhand, hmr_res.rhand2d)):
+                    hands[key]["world"] = [_Pt(*p) for p in j3]
+                    hands[key]["img"] = [(float(q[0]), float(q[1])) for q in j2]
+        if USE_MP_HANDS:
             _pimg = flat(result.pose_landmarks) if (body_present and result.pose_landmarks) else None
             obs = hand_tracker.collect(_pimg, vis if body_present else None)
             _prev_pose_img, _prev_vis = _pimg, (vis if body_present else None)
@@ -719,5 +762,7 @@ finally:
         hand_lm.close()
     if hand_tracker is not None:
         hand_tracker.close()
+    if hmr_backend is not None:
+        hmr_backend.close()
     sock.close()
     print("Stopped cleanly.")

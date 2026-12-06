@@ -35,6 +35,14 @@ public class VisionLauncher : MonoBehaviour
     [Header("Arguments")]
     [Tooltip("Extra args, e.g. a resolution like 960x540 or the backend name. 'nowindow' hides the OpenCV window so the app owns the view.")]
     public string extraArgs = "nowindow";
+
+    [Tooltip("v0.24 GPU mode: InstantHMR on the GPU replaces MediaPipe's 3D body and hands. The vision process falls back to MediaPipe by itself if no GPU backend is available.")]
+    public bool gpuMode = false;
+
+    /// <summary>The vision process's own report of the tracking engine ("GPU mode: InstantHMR on dml ..."
+    /// or "GPU mode unavailable (...)"), or null before it has said.</summary>
+    public string EngineLine { get { lock (logGate) return engineLine; } }
+    string engineLine;
     [Tooltip("Hide the vision process's console window. On for a product; turn off to watch its log live.")]
     public bool hideConsole = true;
 
@@ -240,6 +248,8 @@ public class VisionLauncher : MonoBehaviour
         var args = new StringBuilder();
         args.Append(prefix).Append(cameraNumber.ToString());
         if (!string.IsNullOrWhiteSpace(extraArgs)) args.Append(' ').Append(extraArgs.Trim());
+        if (gpuMode) args.Append(" hmr");
+        lock (logGate) engineLine = null;
         // Hand the child our PID so it exits with us even if we are force-killed
         // or crash. Without it an orphan keeps the webcam and the next launch
         // fails with "camera busy".
@@ -296,6 +306,7 @@ public class VisionLauncher : MonoBehaviour
         if (e.Data == null) return;
         lock (logGate)
         {
+            if (e.Data.StartsWith("GPU mode")) engineLine = e.Data;
             log.AppendLine(e.Data);
             // Keep only the tail: this feeds an error message, not a log file.
             if (log.Length > 4000) log.Remove(0, log.Length - 4000);

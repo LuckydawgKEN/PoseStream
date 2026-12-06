@@ -87,3 +87,6 @@ gpu-experiments/InstantHMR/
 gpu-experiments/*.jsonl
 research_notes/
 PoseStream_v0.23.0/
+PoseStream_v0.24.0/
+python/dist312/
+python/build312/

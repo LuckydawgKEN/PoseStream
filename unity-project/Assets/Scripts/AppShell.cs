@@ -435,13 +435,19 @@ public class AppShell : MonoBehaviour
         Place(pick.gameObject, new Vector2(0, 1f), new Vector2(0, 1f), new Vector2(48, -180), new Vector2(400, 22));
 
         var rowGO = Node("CamRow", card.transform);
-        Place(rowGO, new Vector2(0, 1f), new Vector2(0, 1f), new Vector2(48, -210), new Vector2(584, 180));
+        Place(rowGO, new Vector2(0, 1f), new Vector2(0, 1f), new Vector2(48, -210), new Vector2(584, 150));
         camRow = RT(rowGO);
 
         camPickStatus = Label("CamStatus", card.transform, "Looking for cameras...", 20, Muted);
         Place(camPickStatus.gameObject, new Vector2(0, 1f), new Vector2(0, 1f), new Vector2(48, -214), new Vector2(584, 60));
 
         Text ignore;
+        // v0.24: tracking engine. Remembered between runs.
+        if (vision != null) vision.gpuMode = PlayerPrefs.GetInt("PoseStream.GpuMode", 0) == 1;
+        var gpu = Btn("GpuMode", card.transform, "", Subtle, SubtleHi, Ink, 21, OnToggleGpu, out gpuLabel);
+        Place(gpu.gameObject, new Vector2(.5f, 0f), new Vector2(.5f, 0f), new Vector2(0, 298), new Vector2(584, 52));
+        RefreshGpuLabel();
+
         var start = Btn("Start", card.transform, "Start", Accent, AccentHi, Color.white, 30, OnStart, out ignore);
         Place(start.gameObject, new Vector2(.5f, 0f), new Vector2(.5f, 0f), new Vector2(0, 214), new Vector2(584, 72));
 
@@ -700,6 +706,33 @@ public class AppShell : MonoBehaviour
             savedNote = motion.LastError ?? "Nothing to preview.";
             savedNoteAt = Time.unscaledTime;
         }
+    }
+
+    Text gpuLabel;
+
+    string EngineText()
+    {
+        if (vision == null || !vision.gpuMode) return "MediaPipe (CPU)";
+        string el = vision.EngineLine;
+        if (el == null) return "starting GPU mode...";
+        if (el.StartsWith("GPU mode unavailable")) return "MediaPipe (GPU mode unavailable)";
+        return "InstantHMR on GPU" + (el.Contains("dml") ? " (DirectML)" : el.Contains("cuda") ? " (CUDA)" : "");
+    }
+
+    void OnToggleGpu()
+    {
+        if (vision == null) return;
+        vision.gpuMode = !vision.gpuMode;
+        PlayerPrefs.SetInt("PoseStream.GpuMode", vision.gpuMode ? 1 : 0);
+        PlayerPrefs.Save();
+        RefreshGpuLabel();
+    }
+
+    void RefreshGpuLabel()
+    {
+        if (gpuLabel == null) return;
+        bool on = vision != null && vision.gpuMode;
+        gpuLabel.text = on ? "GPU mode (InstantHMR):  ON" : "GPU mode (InstantHMR):  off   -  MediaPipe on CPU";
     }
 
     void OnStart()
@@ -1037,6 +1070,7 @@ public class AppShell : MonoBehaviour
                       + (driver.driveHeadSpine ? "spine " : "") + (driver.driveFingers ? "fingers " : "")
                       + (driver.driveRoot ? "movement" : "");
             liveStats.text = (feed != null ? feed.Fps.ToString("0") + " fps from the camera\n" : "")
+                           + "Tracking: " + EngineText() + "\n"
                            + "Driving: " + (parts.Trim().Length == 0 ? "nothing" : parts.Trim());
         }
 
