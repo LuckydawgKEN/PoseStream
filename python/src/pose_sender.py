@@ -58,6 +58,7 @@ from camera import open_camera, FrameGrabber  # camera picker + threaded grab
 from subject_lock import SubjectLock        # keeps the skeleton on ONE person
 from preview_server import PreviewServer    # hands the view to the Unity app
 from hand_tracker import HandTracker        # pose-guided hand crops (see hand_tracker.py)
+from depth_fix import DepthFixer            # bone-length depth re-solve (see depth_fix.py)
 
 # ---- add src/ to import path so `from one_euro import ...` works anywhere ----
 # (kept simple: we run from the project, and src is the working import root)
@@ -82,7 +83,7 @@ for _a in sys.argv[1:]:
         continue
     _tokens.append(_a)
 
-_FLAGS  = ("nowindow", "nopreview", "fullhands", "lite", "full")
+_FLAGS  = ("nowindow", "nopreview", "fullhands", "lite", "full", "nodepthfix", "depthimg", "nojumpfix")
 _is_res = lambda t: re.fullmatch(r"\d+x\d+", t.lower()) is not None
 _known  = lambda t: (t.lower() in ("split", "holistic") or t.lower() in _FLAGS
                      or _is_res(t) or t.isdigit())
@@ -312,6 +313,26 @@ f_rhand_px = OneEuroFilter(min_cutoff=0.8, beta=0.5)
 # preview window to re-lock onto whoever is in front of the camera right now.
 lock = SubjectLock()
 
+# v0.23: re-solve limb depth from bone lengths, and drop single-frame jumps.
+depth_fixer = None if "nodepthfix" in ARG_FLAGS else DepthFixer("image" if "depthimg" in ARG_FLAGS else "world")
+JUMP_M, JUMP_HOLD = 0.30, 5          # a joint leaping > 30 cm in one frame is held (<= 5 frames)
+_jump_prev, _jump_age = None, np.zeros(33, dtype=int)
+
+def reject_jumps(raw):
+    """Hold any joint that moved more than JUMP_M since the last accepted frame."""
+    global _jump_prev, _jump_age
+    if "nojumpfix" in ARG_FLAGS:
+        return raw
+    if _jump_prev is None:
+        _jump_prev = raw.copy(); return raw
+    d = np.linalg.norm(raw - _jump_prev, axis=1)
+    bad = (d > JUMP_M) & (_jump_age < JUMP_HOLD)
+    out = raw.copy()
+    out[bad] = _jump_prev[bad]
+    _jump_age = np.where(bad, _jump_age + 1, 0)
+    _jump_prev = out.copy()
+    return out
+
 def flat(lms):
     # Holistic returns a flat list of landmarks (single person). Guard in case
     # a MediaPipe version nests them per-person (like PoseLandmarker does).
@@ -478,7 +499,12 @@ try:
 
         if body_present:
             totals["body"] += 1
-            pw = f_pose(xyz(world).reshape(-1), now).reshape(-1, 3)   # smoothed
+            raw_w = reject_jumps(xyz(world))
+            if depth_fixer is not None:
+                _pl_img = flat(result.pose_landmarks)
+                _img_px = np.array([[l.x * w, l.y * h] for l in _pl_img], dtype=float)
+                raw_w = depth_fixer(raw_w, vis, _img_px)
+            pw = f_pose(raw_w.reshape(-1), now).reshape(-1, 3)   # smoothed
             payload["pose"] = as_objs(pw, vis)
             # NECK = midpoint of the shoulders (smoothed, since pw is smoothed)
             neck = (pw[L_SH] + pw[R_SH]) / 2.0
@@ -522,6 +548,7 @@ try:
             cv2.circle(frame, pts[NOSE], 5, (0,255,0), -1)     # nose = green
             cv2.circle(frame, pts[R_WRIST], 8, (0,0,255), -1)  # right wrist = red
         else:
+            _jump_prev = None
             f_pose.reset()
             f_pose_px.reset()   # reset BOTH, or the drawn skeleton smears in
                                 # from wherever you left the frame
@@ -554,8 +581,8 @@ try:
             for key, col in (("lhand", (255, 150, 0)), ("rhand", (150, 0, 255))):
                 b = hand_tracker.last_boxes[key]
                 if b is not None:
-                    x0, y0, s = (int(round(v)) for v in b)
-                    cv2.rectangle(frame, (x0, y0), (x0 + s, y0 + s), col, 1)
+                    _bpts = hand_tracker._box_corners(b).astype(np.int32)
+                    cv2.polylines(frame, [_bpts], True, col, 1)
 
         # If Holistic missed a hand (wrist/arm out of frame), scan the whole
         # frame with the standalone hand model and fill the gap.

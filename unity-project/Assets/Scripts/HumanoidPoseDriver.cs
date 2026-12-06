@@ -59,6 +59,14 @@ public class HumanoidPoseDriver : MonoBehaviour
     [Tooltip("Fastest the wrist may turn, degrees per second.")]
     public float maxWristSpeed = 360f;
 
+    [Header("Arms (v0.23)")]
+    [Tooltip("Turn upper arm and forearm about their own length so the elbow bends in the same plane as yours. FromToRotation alone leaves that roll arbitrary, which twisted the elbow.")]
+    public bool alignElbowHinge = true;
+    [Tooltip("Share of the palm's roll carried by the FOREARM instead of the wrist. Real forearms do most of the pronation; putting it all on the hand bone made a candy-wrapper wrist.")]
+    [Range(0f, 1f)] public float forearmRollShare = 0.6f;
+    [Tooltip("Most the forearm may roll, degrees.")]
+    public float maxForearmRoll = 90f;
+
     [Header("Feet (v0.22)")]
     [Tooltip("Keep a planted foot flat at its standing angle. Toe landmarks are the least reliable thing the body model tracks (confidence ~0.3-0.5 from a webcam) and steering a standing foot with them made the avatar stand on tiptoe.")]
     public bool flatFeetWhenPlanted = true;
@@ -66,6 +74,13 @@ public class HumanoidPoseDriver : MonoBehaviour
     public float footLiftHeight = 0.08f;
     [Tooltip("Ankle and toe confidence needed to follow the toe data on a lifted foot. Below it the foot follows the shin rigidly.")]
     [Range(0f, 1f)] public float footMinVisibility = 0.7f;
+
+    [Tooltip("While both feet are planted and still, hold the body's position until it has really moved by more than rootDeadband. The position comes from the hips in the image, whose jitter made a standing avatar slide.")]
+    public bool lockRootWhenPlanted = true;
+    [Tooltip("Metres the body must move (with feet planted) before it follows.")]
+    public float rootDeadband = 0.05f;
+    [Tooltip("Ankle speed below which a foot counts as still, m/s.")]
+    public float footStillSpeed = 0.25f;
 
     [Header("Body collision (v0.22)")]
     [Tooltip("Stop elbows and hands passing through the torso and head. Your torso and the avatar's differ in shape, so crossed arms that rest on yours went straight through his.")]
@@ -165,6 +180,8 @@ public class HumanoidPoseDriver : MonoBehaviour
         public float weight;                // 0 = idle pose, 1 = fully tracked
         public Quaternion wristTarget; public bool hasWristTarget;
         public float rollDeg;               // last wrist roll, for continuity across the +-180 seam
+        public float totalRoll;             // palm roll relative to an unrolled forearm (v0.23)
+        public float appliedForearmRoll;    // the part the forearm carried this frame
         public bool ok;
     }
     HandRig lRig, rRig;
@@ -229,6 +246,7 @@ public class HumanoidPoseDriver : MonoBehaviour
             if (palmRelativeFingers) { lRig = BuildPalmRig(true); rRig = BuildPalmRig(false); }
             else BuildFingers();
         }
+        if (driveArms && (alignElbowHinge || forearmRollShare > 0f)) ProbeElbowHinges();
 
         Debug.Log($"HumanoidPoseDriver listening on {port}. Stand in T-pose facing the camera, press C to calibrate.");
     }
@@ -351,6 +369,9 @@ public class HumanoidPoseDriver : MonoBehaviour
                 Vector3 an = axis.normalized;
                 float roll = 2f * Mathf.Atan2(Vector3.Dot(new Vector3(twist.x, twist.y, twist.z), an), twist.w) * Mathf.Rad2Deg;
                 roll = r.rollDeg + Mathf.DeltaAngle(r.rollDeg, roll);
+                // the forearm already carries appliedForearmRoll; what is left is
+                // measured here, so the total is their sum (converges in a frame)
+                r.totalRoll = Mathf.Clamp(r.appliedForearmRoll + roll, -180f, 180f);
                 roll = Mathf.Clamp(roll, -maxWristRoll, maxWristRoll);
                 r.rollDeg = roll;
                 twist = Quaternion.AngleAxis(roll, an);
@@ -386,10 +407,10 @@ public class HumanoidPoseDriver : MonoBehaviour
         if (driveWrist && r.hasWristTarget)
         {
             Quaternion goal = Quaternion.Slerp(r.handRestLocal, r.wristTarget, w);
-            Quaternion next = Quaternion.Slerp(r.hand.localRotation, goal, Mathf.Clamp01(dt * wristSmooth));
+            Quaternion next = Quaternion.Slerp(r.hand.localRotation, goal, Damp(wristSmooth, dt));
             r.hand.localRotation = Quaternion.RotateTowards(r.hand.localRotation, next, maxWristSpeed * dt);
         }
-        float kf = Mathf.Clamp01(dt * fingerSmooth);
+        float kf = Damp(fingerSmooth, dt);
         foreach (var s in r.segs)
         {
             if (!s.hasTarget) continue;
@@ -397,6 +418,8 @@ public class HumanoidPoseDriver : MonoBehaviour
             s.bone.rotation = Quaternion.Slerp(s.bone.rotation, r.hand.rotation * goalLocal, kf);
         }
     }
+
+    Vector3 prevAnkleL, prevAnkleR, heldOff; bool ankleHistSet, heldOffSet;
 
     // ---------------------------------------------------------------- feet
     void ApplyFoot(Seg foot, Packet p)
@@ -421,7 +444,7 @@ public class HumanoidPoseDriver : MonoBehaviour
                     break;
                 }
         }
-        foot.bone.rotation = Quaternion.Slerp(foot.bone.rotation, target, frameDt * smooth);
+        foot.bone.rotation = Quaternion.Slerp(foot.bone.rotation, target, Damp(smooth, frameDt));
     }
 
     // ------------------------------------------------------- body collision
@@ -501,6 +524,134 @@ public class HumanoidPoseDriver : MonoBehaviour
         Vector3 target = centre + d / dist * radius;
         Quaternion q = Quaternion.FromToRotation(pt - pivot.position, target - pivot.position);
         pivot.rotation = q * pivot.rotation;
+    }
+
+    // Exponential smoothing factor that behaves the same at any frame rate:
+    // 1 - e^(-rate*dt). The old rate*dt over-smoothed at high fps and
+    // under-smoothed at low fps (16 fps while screen recording).
+    static float Damp(float rate, float dt) => 1f - Mathf.Exp(-rate * Mathf.Max(dt, 0f));
+
+    // ---------------------------------------------------------------- arms
+    class ArmHinge { public Vector3 upperAxis, upperHinge, lowerAxis, lowerHinge; public bool ok; }
+    ArmHinge lHinge, rHinge;
+
+    // Measure each elbow's real hinge axis on THIS avatar: bend the elbow
+    // through the humanoid muscle system and see which way the forearm moves.
+    // Axes are stored in each bone's local space, so they hold in any pose.
+    void ProbeElbowHinges()
+    {
+        lHinge = new ArmHinge(); rHinge = new ArmHinge();
+        if (anim == null || anim.avatar == null || !anim.avatar.isHuman) return;
+        var bones = new List<Transform>();
+        foreach (HumanBodyBones hb in Enum.GetValues(typeof(HumanBodyBones)))
+        {
+            if (hb == HumanBodyBones.LastBone) continue;
+            var t = anim.GetBoneTransform(hb);
+            if (t != null) bones.Add(t);
+        }
+        var saved = new Quaternion[bones.Count];
+        for (int i = 0; i < bones.Count; i++) saved[i] = bones[i].localRotation;
+        Vector3 rootPos = transform.position; Quaternion rootRot = transform.rotation;
+        Transform hips = anim.GetBoneTransform(HumanBodyBones.Hips);
+        Vector3 hipsLocal = hips != null ? hips.localPosition : Vector3.zero;
+        try
+        {
+            var hph = new HumanPoseHandler(anim.avatar, transform);
+            var pose = new HumanPose();
+            hph.GetHumanPose(ref pose);
+            foreach (var side in new[] { ("Left", lHinge), ("Right", rHinge) })
+            {
+                int mi = Array.IndexOf(HumanTrait.MuscleName, side.Item1 + " Forearm Stretch");
+                if (mi < 0) continue;
+                Transform up = anim.GetBoneTransform(side.Item1 == "Left" ? HumanBodyBones.LeftUpperArm : HumanBodyBones.RightUpperArm);
+                Transform lo = anim.GetBoneTransform(side.Item1 == "Left" ? HumanBodyBones.LeftLowerArm : HumanBodyBones.RightLowerArm);
+                Transform hd = anim.GetBoneTransform(side.Item1 == "Left" ? HumanBodyBones.LeftHand : HumanBodyBones.RightHand);
+                if (up == null || lo == null || hd == null) continue;
+                float keep = pose.muscles[mi];
+                pose.muscles[mi] = 1f;   hph.SetHumanPose(ref pose);
+                Vector3 straight = (hd.position - lo.position).normalized;
+                pose.muscles[mi] = 0f;   hph.SetHumanPose(ref pose);
+                Vector3 bent = (hd.position - lo.position).normalized;
+                Vector3 hinge = Vector3.Cross(straight, bent);
+                pose.muscles[mi] = keep;
+                if (hinge.sqrMagnitude < 1e-6f) continue;
+                hinge.Normalize();
+                side.Item2.upperHinge = Quaternion.Inverse(up.rotation) * hinge;
+                side.Item2.lowerHinge = Quaternion.Inverse(lo.rotation) * hinge;
+                side.Item2.ok = true;
+            }
+            hph.SetHumanPose(ref pose);
+            hph.Dispose();
+        }
+        catch (Exception e) { Debug.LogWarning("PoseDriver: elbow hinge probe failed: " + e.Message); }
+        // put the avatar back exactly as it was
+        for (int i = 0; i < bones.Count; i++) bones[i].localRotation = saved[i];
+        if (hips != null) hips.localPosition = hipsLocal;
+        transform.SetPositionAndRotation(rootPos, rootRot);
+        foreach (var side in new[] { ("Left", lHinge), ("Right", rHinge) })
+        {
+            Transform up = anim.GetBoneTransform(side.Item1 == "Left" ? HumanBodyBones.LeftUpperArm : HumanBodyBones.RightUpperArm);
+            Transform lo = anim.GetBoneTransform(side.Item1 == "Left" ? HumanBodyBones.LeftLowerArm : HumanBodyBones.RightLowerArm);
+            Transform hd = anim.GetBoneTransform(side.Item1 == "Left" ? HumanBodyBones.LeftHand : HumanBodyBones.RightHand);
+            if (up == null || lo == null || hd == null) { side.Item2.ok = false; continue; }
+            side.Item2.upperAxis = (Quaternion.Inverse(up.rotation) * (lo.position - up.position)).normalized;
+            side.Item2.lowerAxis = (Quaternion.Inverse(lo.rotation) * (hd.position - lo.position)).normalized;
+        }
+        Debug.Log($"PoseDriver: elbow hinges L={(lHinge.ok ? "ok" : "none")} R={(rHinge.ok ? "ok" : "none")}");
+    }
+
+    // Rotate target rotation T about the bone's own axis so that its local hinge
+    // axis lines up with the wanted hinge normal (projected off the bone axis).
+    static Quaternion AlignTwist(Quaternion T, Vector3 axisLocal, Vector3 hingeLocal, Vector3 wantNormal, float weight)
+    {
+        Vector3 axis = T * axisLocal;
+        Vector3 have = Vector3.ProjectOnPlane(T * hingeLocal, axis);
+        Vector3 want = Vector3.ProjectOnPlane(wantNormal, axis);
+        if (have.sqrMagnitude < 1e-8f || want.sqrMagnitude < 1e-8f) return T;
+        float ang = Vector3.SignedAngle(have, want, axis) * weight;
+        return Quaternion.AngleAxis(ang, axis) * T;
+    }
+
+    void ApplyArms(Packet p)
+    {
+        if (lHinge == null) ProbeElbowHinges();
+        // armSegs: L upper (11-13), L lower (13-15), R upper (12-14), R lower (14-16)
+        for (int i = 0; i + 1 < armSegs.Count; i += 2)
+        {
+            Seg up = armSegs[i], lo = armSegs[i + 1];
+            bool left = up.a == 11;
+            ArmHinge hg = left ? lHinge : rHinge;
+            HandRig rig = left ? lRig : rRig;
+            Vector3 u = V(p.pose[up.b]) - V(p.pose[up.a]);
+            Vector3 l = V(p.pose[lo.b]) - V(p.pose[lo.a]);
+            if (u.sqrMagnitude < 1e-8f || l.sqrMagnitude < 1e-8f) continue;
+            Quaternion uT = Quaternion.FromToRotation(up.restDir, u.normalized) * up.restRot;
+            Quaternion lT = Quaternion.FromToRotation(lo.restDir, l.normalized) * lo.restRot;
+            if (alignElbowHinge && hg != null && hg.ok)
+            {
+                // the elbow plane is only defined once the elbow is bent
+                float bend = Vector3.Angle(u, l);
+                float w = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(12f, 35f, bend));
+                if (w > 0f)
+                {
+                    Vector3 n = Vector3.Cross(u, l);
+                    uT = AlignTwist(uT, hg.upperAxis, hg.upperHinge, n, w);
+                    lT = AlignTwist(lT, hg.lowerAxis, hg.lowerHinge, n, w);
+                }
+            }
+            float applied = 0f;
+            if (forearmRollShare > 0f && rig != null && rig.ok && hg != null)
+            {
+                float wHand = Mathf.SmoothStep(0f, 1f, rig.weight);
+                applied = Mathf.Clamp(forearmRollShare * rig.totalRoll, -maxForearmRoll, maxForearmRoll) * wHand;
+                Vector3 axis = hg.ok ? lT * hg.lowerAxis : l.normalized;
+                lT = Quaternion.AngleAxis(applied, axis) * lT;
+                rig.appliedForearmRoll = applied;
+            }
+            float k = Damp(smooth, frameDt);
+            up.bone.rotation = Quaternion.Slerp(up.bone.rotation, uT, k);
+            lo.bone.rotation = Quaternion.Slerp(lo.bone.rotation, lT, k);
+        }
     }
 
     // Is this arm hanging down (where the idle hand pose looks natural)?
@@ -620,18 +771,44 @@ public class HumanoidPoseDriver : MonoBehaviour
             off.x = Mathf.Clamp(off.x, -maxOffsetX, maxOffsetX);
             off.y = Mathf.Clamp(off.y, -maxOffsetY, maxOffsetY);
             off.z = Mathf.Clamp(off.z, -maxOffsetZ, maxOffsetZ);
+            if (lockRootWhenPlanted)
+            {
+                // feet planted & still -> only follow once past a dead zone
+                Vector3 la = V(p.pose[27]), ra = V(p.pose[28]);
+                bool planted = Mathf.Abs(la.y - ra.y) < footLiftHeight;
+                bool still = false;
+                if (ankleHistSet && frameDt > 1e-4f)
+                {
+                    float vl = (la - prevAnkleL).magnitude / frameDt, vr = (ra - prevAnkleR).magnitude / frameDt;
+                    still = vl < footStillSpeed && vr < footStillSpeed;
+                }
+                prevAnkleL = la; prevAnkleR = ra; ankleHistSet = true;
+                if (!heldOffSet) { heldOff = off; heldOffSet = true; }
+                if (planted && still)
+                {
+                    Vector3 d = off - heldOff; d.y = 0f;
+                    float m = d.magnitude;
+                    if (m > rootDeadband) heldOff += d * ((m - rootDeadband) / m);   // drag the anchor
+                }
+                else heldOff = off;
+                off = new Vector3(heldOff.x, off.y, heldOff.z);
+            }
             Vector3 rootTarget = rootStartPos + off;
             // The ground lock below OWNS Y. Lerping Y here as well made the two
             // pull against each other every frame, so the body settled on a blend
             // of both targets and the planted foot never reached the floor.
             if (groundLock && ankleRestSet) rootTarget.y = transform.position.y;
             transform.position = Vector3.Lerp(transform.position, rootTarget,
-                                              frameDt * moveSmooth);
+                                              Damp(moveSmooth, frameDt));
         }
 
         if (driveArms)
-            foreach (var s in armSegs)
-                Apply(s.bone, s.restDir, (V(p.pose[s.b]) - V(p.pose[s.a])), s.restRot);
+        {
+            if (alignElbowHinge || forearmRollShare > 0f) ApplyArms(p);
+            else
+                foreach (var s in armSegs)
+                    Apply(s.bone, s.restDir, (V(p.pose[s.b]) - V(p.pose[s.a])), s.restRot);
+        }
 
         if (driveLegs)
             foreach (var s in legSegs)
@@ -680,9 +857,72 @@ public class HumanoidPoseDriver : MonoBehaviour
             float desired = groundY + ankleRestHeight;
             float delta   = desired - lowest;
             Vector3 pos = transform.position;
-            pos.y += delta * Mathf.Clamp01(frameDt * groundSnap);
+            pos.y += delta * Damp(groundSnap, frameDt);
             transform.position = pos;
         }
+
+        // ---------------- FOOT LOCK (v0.23) ----------------
+        // After everything else: a planted, still foot keeps its world position.
+        // Leg-angle jitter used to swing the feet around under the hips.
+        if (footLockIK && driveLegs) { FootLock(true, p); FootLock(false, p); }
+    }
+
+    [Header("Foot lock (v0.23)")]
+    [Tooltip("Pin a planted, still foot to the floor with two-bone IK on the leg, so leg jitter cannot slide it.")]
+    public bool footLockIK = true;
+    [Tooltip("Seconds to blend the lock in and out.")]
+    public float footLockBlend = 0.15f;
+    [Tooltip("Release the lock if the foot would have to stretch further than this from the pin, metres (a real step).")]
+    public float footLockRelease = 0.12f;
+
+    class FootPin { public bool on; public Vector3 pos; public float w; public Vector3 prevAnkle; public bool havePrev; }
+    readonly FootPin lPin = new FootPin(), rPin = new FootPin();
+
+    void FootLock(bool left, Packet p)
+    {
+        Transform up = anim.GetBoneTransform(left ? HumanBodyBones.LeftUpperLeg : HumanBodyBones.RightUpperLeg);
+        Transform lo = anim.GetBoneTransform(left ? HumanBodyBones.LeftLowerLeg : HumanBodyBones.RightLowerLeg);
+        Transform ft = left ? lFootT : rFootT;
+        if (up == null || lo == null || ft == null) return;
+        FootPin pin = left ? lPin : rPin;
+        int ank = left ? 27 : 28, other = left ? 28 : 27;
+        Vector3 a = V(p.pose[ank]);
+        bool lifted = a.y - V(p.pose[other]).y > footLiftHeight;
+        float speed = pin.havePrev && frameDt > 1e-4f ? (a - pin.prevAnkle).magnitude / frameDt : 999f;
+        pin.prevAnkle = a; pin.havePrev = true;
+        bool planted = !lifted && speed < footStillSpeed;
+
+        if (planted && !pin.on) { pin.on = true; pin.pos = ft.position; }
+        if (!planted) pin.on = false;
+        if (pin.on && (ft.position - pin.pos).magnitude > footLockRelease) pin.on = false;   // a real step
+        pin.w = Mathf.MoveTowards(pin.w, pin.on ? 1f : 0f, frameDt / Mathf.Max(footLockBlend, 1e-3f));
+        if (pin.w <= 0f) return;
+
+        Quaternion footRot = ft.rotation;                         // keep the foot's own (flat) orientation
+        Vector3 target = Vector3.Lerp(ft.position, pin.pos, pin.w);
+        TwoBoneIK(up, lo, ft, target);
+        ft.rotation = footRot;
+    }
+
+    // Analytic two-bone IK: bend at the middle joint to get the right reach,
+    // in the leg's current bend plane, then swing the chain onto the target.
+    static void TwoBoneIK(Transform upper, Transform lower, Transform end, Vector3 target)
+    {
+        Vector3 a = upper.position, b = lower.position, c = end.position;
+        float lab = (b - a).magnitude, lcb = (c - b).magnitude;
+        if (lab < 1e-4f || lcb < 1e-4f) return;
+        float lat = Mathf.Clamp((target - a).magnitude, 0.01f, lab + lcb - 1e-3f);
+        float ac_ab0 = Mathf.Acos(Mathf.Clamp(Vector3.Dot((c - a).normalized, (b - a).normalized), -1f, 1f));
+        float ba_bc0 = Mathf.Acos(Mathf.Clamp(Vector3.Dot((a - b).normalized, (c - b).normalized), -1f, 1f));
+        float ac_ab1 = Mathf.Acos(Mathf.Clamp((lcb * lcb - lab * lab - lat * lat) / (-2f * lab * lat), -1f, 1f));
+        float ba_bc1 = Mathf.Acos(Mathf.Clamp((lat * lat - lab * lab - lcb * lcb) / (-2f * lab * lcb), -1f, 1f));
+        Vector3 axis = Vector3.Cross(c - a, b - a);
+        if (axis.sqrMagnitude < 1e-10f) return;                  // leg dead straight: no bend plane, leave it
+        axis.Normalize();
+        upper.rotation = Quaternion.AngleAxis((ac_ab1 - ac_ab0) * Mathf.Rad2Deg, axis) * upper.rotation;
+        lower.rotation = Quaternion.AngleAxis((ba_bc1 - ba_bc0) * Mathf.Rad2Deg, axis) * lower.rotation;
+        c = end.position; a = upper.position;
+        upper.rotation = Quaternion.FromToRotation(c - a, target - a) * upper.rotation;
     }
 
     void ApplyHand(List<Seg> segs, LM[] hand)
@@ -713,7 +953,7 @@ public class HumanoidPoseDriver : MonoBehaviour
     {
         if (curDir.sqrMagnitude < 1e-8f) return;
         Quaternion target = Quaternion.FromToRotation(restDir, curDir.normalized) * restRot;
-        bone.rotation = Quaternion.Slerp(bone.rotation, target, frameDt * smooth);
+        bone.rotation = Quaternion.Slerp(bone.rotation, target, Damp(smooth, frameDt));
     }
 
     // capture the rest pose: current bone rotations + current limb directions

@@ -357,6 +357,13 @@ public static class VerifyHands
         Quaternion lfRest = Quaternion.identity, rfRest = Quaternion.identity;
         int n = 0, inside = 0, frames = 0;
         var footTilt = new System.Collections.Generic.List<float>();
+        var elbowTwist = new System.Collections.Generic.List<float>();
+        float slide = 0f; int slideFrames = 0; Vector3 plf = Vector3.zero, prf = Vector3.zero; bool havePrevFeet = false;
+        var wristRoll = new System.Collections.Generic.List<float>();
+        var hingeL = T.GetField("lHinge", F).GetValue(drv); var hingeR = T.GetField("rHinge", F).GetValue(drv);
+        Transform luA = anim.GetBoneTransform(HumanBodyBones.LeftUpperArm), llA = anim.GetBoneTransform(HumanBodyBones.LeftLowerArm);
+        Transform ruA = anim.GetBoneTransform(HumanBodyBones.RightUpperArm), rlA = anim.GetBoneTransform(HumanBodyBones.RightLowerArm);
+        object lRigR = T.GetField("lRig", F).GetValue(drv), rRigR = T.GetField("rRig", F).GetValue(drv);
         bool cal = false;
         foreach (string line in File.ReadLines(path))
         {
@@ -382,12 +389,41 @@ public static class VerifyHands
                 float rz = z >= 0 ? rzF : rzB;
                 if ((x * x) / (rx * rx) + (z * z) / (rz * rz) < 0.81f) { inside++; break; }   // >10% deep
             }
+            // elbow twist: a clean hinge has the upper-arm and forearm hinge axes equal
+            foreach (var hz in new[] { (hingeL, luA, llA, 11, 13, 15), (hingeR, ruA, rlA, 12, 14, 16) })
+            {
+                if (hz.Item1 == null) break;
+                var ht = hz.Item1.GetType();
+                if (!(bool)ht.GetField("ok").GetValue(hz.Item1)) continue;
+                Vector3 uu = V(pose.GetValue(hz.Item5)) - V(pose.GetValue(hz.Item4)), ll = V(pose.GetValue(hz.Item6)) - V(pose.GetValue(hz.Item5));
+                if (Vector3.Angle(uu, ll) < 35f) continue;            // only meaningful with the elbow bent
+                Vector3 a1 = hz.Item2.rotation * (Vector3)ht.GetField("upperHinge").GetValue(hz.Item1);
+                Vector3 a2 = hz.Item3.rotation * (Vector3)ht.GetField("lowerHinge").GetValue(hz.Item1);
+                elbowTwist.Add(Vector3.Angle(a1, a2));
+            }
+            foreach (var rg in new[] { lRigR, rRigR })
+                if (rg != null && (float)rg.GetType().GetField("weight").GetValue(rg) > 0.9f)
+                    wristRoll.Add(Mathf.Abs((float)rg.GetType().GetField("rollDeg").GetValue(rg)));
+            // foot sliding: horizontal motion of the avatar's feet while both are planted
+            {
+                Vector3 lp = lf.position, rp = rf.position;
+                float ly = V(pose.GetValue(27)).y, ry = V(pose.GetValue(28)).y;
+                if (havePrevFeet && Mathf.Abs(ly - ry) < 0.05f)
+                {
+                    Vector3 a1 = lp - plf, a2 = rp - prf; a1.y = 0; a2.y = 0;
+                    slide += (a1.magnitude + a2.magnitude) * 0.5f; slideFrames++;
+                }
+                plf = lp; prf = rp; havePrevFeet = true;
+            }
             float la = V(pose.GetValue(27)).y, ra = V(pose.GetValue(28)).y;
             if (Mathf.Abs(la - ra) < 0.05f) { footTilt.Add(Quaternion.Angle(lf.rotation, lfRest)); footTilt.Add(Quaternion.Angle(rf.rotation, rfRest)); }
             if (renderDir != null && renderAt.Contains(n)) Render(drv, renderDir, n, tag);
             n++;
         }
-        footTilt.Sort();
+        footTilt.Sort(); elbowTwist.Sort(); wristRoll.Sort();
+        Func<System.Collections.Generic.List<float>, string> md = l => l.Count == 0 ? "-" : $"median={l[l.Count / 2]:F1} p90={l[(int)(l.Count * .9f)]:F1} (n={l.Count})";
+        Debug.Log($"###REPLAY### {tag}: elbow twist deg {md(elbowTwist)} | hand-bone roll deg {md(wristRoll)}");
+        Debug.Log($"###REPLAY### {tag}: planted-foot slide = {(slideFrames > 0 ? 1000f * slide / slideFrames : 0):F1} mm/frame over {slideFrames} frames (total {100f * slide:F0} cm)");
         Debug.Log($"###REPLAY### {tag}: frames={frames} arm-in-torso frames={inside} ({100f * inside / Math.Max(frames, 1):F1}%) " +
                   $"planted-foot tilt from standing deg: median={(footTilt.Count > 0 ? footTilt[footTilt.Count / 2] : 0):F1} p90={(footTilt.Count > 0 ? footTilt[(int)(footTilt.Count * .9f)] : 0):F1}");
     }

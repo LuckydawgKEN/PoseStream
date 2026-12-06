@@ -82,3 +82,7 @@ python/benchmark/clips/
 PoseStream_v0.21.1/
 PoseStream_v0.21.2/
 PoseStream_v0.22.0/
+gpu-experiments/.venv-*/
+gpu-experiments/InstantHMR/
+gpu-experiments/*.jsonl
+research_notes/

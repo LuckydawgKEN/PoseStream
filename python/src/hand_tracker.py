@@ -59,6 +59,13 @@ DEDUPE_DIST = 0.12       # two candidates closer than this (crop sizes) are one 
 # Speed knobs (env overrides are for benchmarking only)
 ROI_NUM_HANDS = int(os.environ.get("PS_ROI_HANDS", "1"))  # 1 lets MediaPipe TRACK inside the crop
 ALTERNATE = os.environ.get("PS_HAND_ALT", "0") == "1"      # refresh one arm per frame
+# v0.23: MediaPipe Holistic's own hand ROI recipe (from its pose->hand graph):
+# centre on the middle-finger base estimated as (2*index + pinky)/3, side
+# 2 x |middle - wrist| x 2.7, shifted 0.1 toward the fingers, ROTATED so the
+# wrist->middle direction points up. Our first crop was wrist-centred, smaller
+# and never rotated.
+ROTATED_CROP = os.environ.get("PS_ROTCROP", "1") == "1"
+ROI_PRESENCE = float(os.environ.get("PS_ROI_PRESENCE", "0.4"))
 
 
 class HandObs:
@@ -73,15 +80,23 @@ class HandObs:
         self.dist = dist        # wrist distance used for assignment (crop sizes)
 
 
-def _make(model_path, mode, num_hands, det):
+def _make(model_path, mode, num_hands, det, presence=0.5):
     return vision.HandLandmarker.create_from_options(
         vision.HandLandmarkerOptions(
             base_options=mp_python.BaseOptions(model_asset_path=model_path),
             running_mode=mode,
             num_hands=num_hands,
             min_hand_detection_confidence=det,
-            min_hand_presence_confidence=0.5,
+            min_hand_presence_confidence=presence,
             min_tracking_confidence=0.5))
+
+
+class _P3:
+    """(x, y, z) point shaped like a MediaPipe landmark."""
+    __slots__ = ("x", "y", "z")
+
+    def __init__(self, x, y, z):
+        self.x, self.y, self.z = x, y, z
 
 
 class HandTracker:
@@ -91,7 +106,7 @@ class HandTracker:
         # is exactly what MediaPipe's tracker wants: it can skip palm detection
         # on most frames. num_hands=2 so a crop holding BOTH hands (arms
         # crossed) reports both and the geometry below picks the right one.
-        self._roi = {s: _make(model_path, vision.RunningMode.VIDEO, ROI_NUM_HANDS, 0.3) for s in SIDES}
+        self._roi = {s: _make(model_path, vision.RunningMode.VIDEO, ROI_NUM_HANDS, 0.3, ROI_PRESENCE) for s in SIDES}
         self._roi_cache = {s: [] for s in SIDES}
         # MediaPipe inference is native code and runs truly in parallel: the two
         # crops (and the caller's body model) overlap instead of queueing.
@@ -108,46 +123,82 @@ class HandTracker:
 
     # ------------------------------------------------------------------ ROI
     def _roi_box(self, side, pl, vis, W, H):
-        """Square crop around one hand, from the body landmarks. None if unusable."""
+        """Square crop around one hand. Returns (A, size) or None, where A is the
+        2x3 affine taking CROP pixels to FULL-frame pixels, and size is the crop
+        side in full-frame pixels."""
         if pl is None or vis is None or vis[_WRIST[side]] < WRIST_VIS_MIN:
             return None
         P = lambda i: np.array([pl[i].x * W, pl[i].y * H])
         wrist, elbow = P(_WRIST[side]), P(_ELBOW[side])
-        knuckles = (P(_INDEX[side]) + P(_PINKY[side])) * 0.5
+        index, pinky = P(_INDEX[side]), P(_PINKY[side])
         forearm = float(np.linalg.norm(wrist - elbow))
-        palm = float(np.linalg.norm(knuckles - wrist))
-        size = max(1.25 * forearm, 3.2 * palm, MIN_CROP_FULL_PX)
-        size = min(size, 0.8 * H)
-        # Centre slightly past the wrist, toward the fingers. Prefer the
-        # knuckle direction; fall back to the forearm's when the knuckles sit
-        # on the wrist (common at distance).
-        u = knuckles - wrist
-        if np.linalg.norm(u) < 2.0:
-            u = wrist - elbow
-        n = np.linalg.norm(u)
-        u = u / n if n > 1e-6 else np.array([0.0, -1.0])
-        c = wrist + 0.22 * size * u
-        return float(c[0] - size / 2), float(c[1] - size / 2), float(size)
+        if ROTATED_CROP:
+            middle = (2.0 * index + pinky) / 3.0
+            hand = float(np.linalg.norm(middle - wrist))
+            up = middle - wrist                       # wrist -> fingers
+            if hand < 0.15 * forearm or hand < 2.0:   # knuckles collapsed onto the wrist
+                up = wrist - elbow
+                middle = wrist + up / (np.linalg.norm(up) + 1e-9) * 0.35 * forearm
+                hand = 0.35 * forearm
+            size = max(2.0 * hand * 2.7, 1.1 * forearm, MIN_CROP_FULL_PX)
+            size = min(size, 0.8 * H)
+            n = np.linalg.norm(up)
+            u = up / n if n > 1e-6 else np.array([0.0, -1.0])
+            ey = -u                                   # crop "down" = towards the wrist
+            ex = np.array([ey[1], -ey[0]])            # keeps the image's handedness
+            centre = middle + u * 0.1 * size          # shift_y -0.1: toward the fingers
+        else:
+            knuckles = (index + pinky) * 0.5
+            palm = float(np.linalg.norm(knuckles - wrist))
+            size = max(1.25 * forearm, 3.2 * palm, MIN_CROP_FULL_PX)
+            size = min(size, 0.8 * H)
+            u = knuckles - wrist
+            if np.linalg.norm(u) < 2.0:
+                u = wrist - elbow
+            n = np.linalg.norm(u)
+            u = u / n if n > 1e-6 else np.array([0.0, -1.0])
+            centre = wrist + 0.22 * size * u
+            ex, ey = np.array([1.0, 0.0]), np.array([0.0, 1.0])
+        k = size / CROP_PX
+        A = np.array([[ex[0] * k, ey[0] * k, 0.0],
+                      [ex[1] * k, ey[1] * k, 0.0]], dtype=np.float64)
+        A[:, 2] = centre - (A[:, 0] + A[:, 1]) * (CROP_PX / 2.0)
+        return A, float(size)
 
     @staticmethod
     def _crop(rgb, box):
-        x0, y0, s = box
-        k = CROP_PX / s
-        M = np.array([[k, 0, -x0 * k], [0, k, -y0 * k]], dtype=np.float32)
-        out = cv2.warpAffine(rgb, M, (CROP_PX, CROP_PX), flags=cv2.INTER_LINEAR,
+        A, _ = box
+        out = cv2.warpAffine(rgb, A, (CROP_PX, CROP_PX),
+                             flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP,
                              borderMode=cv2.BORDER_CONSTANT, borderValue=(0, 0, 0))
         return np.ascontiguousarray(out)
+
+    @staticmethod
+    def _box_corners(box):
+        """Four corners in full-frame pixels (for drawing)."""
+        A, _ = box
+        c = np.array([[0, 0, 1], [CROP_PX, 0, 1], [CROP_PX, CROP_PX, 1], [0, CROP_PX, 1]], dtype=np.float64)
+        return (A @ c.T).T
 
     # ------------------------------------------------------------------ main
     def _run_roi(self, side, rgb, box, ts_ms):
         crop = self._crop(rgb, box)
         res = self._roi[side].detect_for_video(
             mp.Image(image_format=mp.ImageFormat.SRGB, data=crop), ts_ms)
-        x0, y0, s = box
+        A, _ = box
         H, W = rgb.shape[:2]
-        return [HandObs(hw, [((x0 + l.x * s) / W, (y0 + l.y * s) / H) for l in hi],
-                        hd[0].score, hd[0].category_name, "roi")
-                for hw, hi, hd in zip(res.hand_world_landmarks, res.hand_landmarks, res.handedness)]
+        # crop axes in the image (unit vectors): world landmarks come out in the
+        # CROP's orientation, so rotate them back into camera axes
+        ex = A[:, 0] / np.linalg.norm(A[:, 0]); ey = A[:, 1] / np.linalg.norm(A[:, 1])
+        out = []
+        for hw, hi, hd in zip(res.hand_world_landmarks, res.hand_landmarks, res.handedness):
+            img = []
+            for l in hi:
+                px = A @ np.array([l.x * CROP_PX, l.y * CROP_PX, 1.0])
+                img.append((px[0] / W, px[1] / H))
+            world = [_P3(ex[0] * l.x + ey[0] * l.y, ex[1] * l.x + ey[1] * l.y, l.z) for l in hw]
+            out.append(HandObs(world, img, hd[0].score, hd[0].category_name, "roi"))
+        return out
 
     def _run_full(self, rgb, ts_ms):
         res = self._full.detect_for_video(
@@ -223,7 +274,7 @@ class HandTracker:
 
         # Merge duplicates: with arms crossed both crops see both hands.
         uniq = []
-        ref = max([b[2] for b in boxes.values() if b] or [0.25 * H])
+        ref = max([b[1] for b in boxes.values() if b] or [0.25 * H])
         for c in sorted(cands, key=lambda c: -c.score):
             wx, wy = c.img[0][0] * W, c.img[0][1] * H
             if all(math.hypot(wx - u.img[0][0] * W, wy - u.img[0][1] * H) > DEDUPE_DIST * ref
@@ -238,7 +289,7 @@ class HandTracker:
                 return None
             bw = pose_img[_WRIST[side]]
             d = math.hypot(c.img[0][0] * W - bw.x * W, c.img[0][1] * H - bw.y * H)
-            return d / b[2]
+            return d / b[1]
 
         have_geom = any(boxes[s] is not None for s in SIDES)
         if have_geom:
