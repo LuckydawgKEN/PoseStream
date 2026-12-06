@@ -262,12 +262,15 @@ public static class VerifyHands
         if (Arg("-smooth") == "old")
         {   // reproduce v0.21.0's first build: no blend-in, fast smoothing, no speed cap
             drv.handBlendIn = 0.0001f; drv.handBlendOut = 0.0001f; drv.wristSmooth = 14f; drv.maxWristSpeed = 1e6f;
+            drv.holdHandWhileRaised = false;
         }
+        if (Arg("-smooth") == "v0211") drv.holdHandWhileRaised = false;   // the build the user tested
         var armSegs = (System.Collections.IList)T.GetField("armSegs", F).GetValue(drv);
         Transform lh = (Transform)lRig.GetType().GetField("hand").GetValue(lRig);
         Transform rh = (Transform)rRig.GetType().GetField("hand").GetValue(rRig);
         var steps = new System.Collections.Generic.List<float>();
         var rollL = new System.Collections.Generic.List<float>();
+        int raisedFrames = 0, limp = 0;
         var tgtStep = new System.Collections.Generic.List<float>();
         Quaternion prevT = Quaternion.identity;
         Quaternion pl = lh.localRotation, pr = rh.localRotation;
@@ -291,6 +294,15 @@ public static class VerifyHands
             apply.Invoke(drv, new object[] { lRig, packetT.GetField("lhand").GetValue(p), 1f / 30f });
             apply.Invoke(drv, new object[] { rRig, packetT.GetField("rhand").GetValue(p), 1f / 30f });
             steps.Add(Quaternion.Angle(pl, lh.localRotation)); steps.Add(Quaternion.Angle(pr, rh.localRotation));
+            foreach (var rig in new[] { lRig, rRig })
+            {
+                var hnd = (Transform)rig.GetType().GetField("hand").GetValue(rig);
+                Vector3 fa = (hnd.position - hnd.parent.position).normalized;
+                bool raised = Vector3.Dot(fa, Vector3.down) <= 0.6f;
+                float wgt = (float)rig.GetType().GetField("weight").GetValue(rig);
+                bool everSeen = (float)rig.GetType().GetField("lastSeen").GetValue(rig) > -100f;
+                if (raised && everSeen) { raisedFrames++; if (wgt < 0.5f) limp++; }
+            }
             var rt = lRig.GetType();
             rollL.Add((float)rt.GetField("rollDeg").GetValue(lRig));
             var wt = (Quaternion)rt.GetField("wristTarget").GetValue(lRig);
@@ -308,6 +320,8 @@ public static class VerifyHands
             if (Mathf.Abs(d1) > 3 && Mathf.Abs(d2) > 3) { mv++; if (Mathf.Sign(d1) != Mathf.Sign(d2)) rev++; }
         }
         Debug.Log($"###SMOOTH### roll moves>3deg twice in a row={mv} of which reversals={rev}");
+        float travel = 0; foreach (var x in steps) travel += x;
+        Debug.Log($"###SMOOTH### mode={Arg("-smooth")} raised-arm frames={raisedFrames} limp (faded to idle while raised)={limp} ({(raisedFrames > 0 ? 100f * limp / raisedFrames : 0):F1}%) total wrist travel={travel:F0} deg");
         steps.Sort();
         int n = steps.Count;
         Debug.Log($"###SMOOTH### mode={Arg("-smooth")} wrist deg/frame: p50={steps[n / 2]:F2} p95={steps[(int)(n * .95f)]:F2} " +

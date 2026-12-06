@@ -51,6 +51,10 @@ public class HumanoidPoseDriver : MonoBehaviour
     public float handBlendIn = 0.45f;
     [Tooltip("Seconds to blend back to the idle pose once the hand is lost.")]
     public float handBlendOut = 0.6f;
+    [Tooltip("While the arm is RAISED, keep the last tracked hand pose when detection drops out, instead of fading to the idle pose. The idle pose belongs to a hanging arm: on a raised arm it looks limp, and fading out and back in on every dropout made a wave pump (measured: 5 full wrist sweeps in a short take).")]
+    public bool holdHandWhileRaised = true;
+    [Tooltip("Longest a raised hand is held without any detection, seconds.")]
+    public float handHoldMax = 4f;
     [Range(1f, 30f)] public float wristSmooth = 8f;
     [Tooltip("Fastest the wrist may turn, degrees per second.")]
     public float maxWristSpeed = 360f;
@@ -349,7 +353,8 @@ public class HumanoidPoseDriver : MonoBehaviour
             }
             r.weight = Mathf.MoveTowards(r.weight, 1f, dt / Mathf.Max(handBlendIn, 1e-3f));
         }
-        else if (r.clock - r.lastSeen > handLostRelaxAfter)
+        else if (r.clock - r.lastSeen > handLostRelaxAfter
+                 && (!holdHandWhileRaised || ForearmHanging(r) || r.clock - r.lastSeen > handHoldMax))
         {
             r.rollDeg = Mathf.MoveTowards(r.rollDeg, 0f, 180f * dt);   // forget the roll as the hand relaxes
             // hand gone: fade from its LAST tracked pose back to idle, instead of
@@ -373,6 +378,14 @@ public class HumanoidPoseDriver : MonoBehaviour
             Quaternion goalLocal = Quaternion.Slerp(s.restLocal, s.target, w);
             s.bone.rotation = Quaternion.Slerp(s.bone.rotation, r.hand.rotation * goalLocal, kf);
         }
+    }
+
+    // Is this arm hanging down (where the idle hand pose looks natural)?
+    static bool ForearmHanging(HandRig r)
+    {
+        if (r.hand.parent == null) return true;
+        Vector3 fa = r.hand.position - r.hand.parent.position;
+        return fa.sqrMagnitude > 1e-8f && Vector3.Dot(fa.normalized, Vector3.down) > 0.6f;
     }
 
     // Split q into a twist about `axis` and the remaining swing (q = swing * twist).
