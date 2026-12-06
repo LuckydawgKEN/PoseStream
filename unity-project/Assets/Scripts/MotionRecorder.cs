@@ -91,7 +91,7 @@ public class MotionRecorder : MonoBehaviour
 
     void Awake()
     {
-        if (target == null) target = Object.FindFirstObjectByType<Animator>();
+        if (target == null) target = Object.FindAnyObjectByType<Animator>();
     }
 
     // --------------------------------------------------------------- recording

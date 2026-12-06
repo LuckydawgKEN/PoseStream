@@ -33,7 +33,7 @@ public class AppUI : MonoBehaviour
 
     void Start()
     {
-        if (driver == null) driver = Object.FindFirstObjectByType<HumanoidPoseDriver>();
+        if (driver == null) driver = Object.FindAnyObjectByType<HumanoidPoseDriver>();
         if (driver != null) driver.showBuiltInGUI = false;   // avoid two overlays
     }
 

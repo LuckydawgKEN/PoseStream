@@ -72,3 +72,8 @@ Animations/
 
 # graphify output (regenerate with /graphify)
 graphify-out/
+
+# local: packaged app + game build (binary, backed up separately)
+PoseStream_v0.20.1/
+python/.venv*/
+unity-project/Library/

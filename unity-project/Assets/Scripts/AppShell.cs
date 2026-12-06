@@ -97,11 +97,11 @@ public class AppShell : MonoBehaviour
     // ------------------------------------------------------------------ setup
     void Awake()
     {
-        if (driver == null)   driver   = Object.FindFirstObjectByType<HumanoidPoseDriver>();
-        if (vision == null)   vision   = Object.FindFirstObjectByType<VisionLauncher>();
-        if (feed == null)     feed     = Object.FindFirstObjectByType<CameraFeed>();
-        if (recorder == null) recorder = Object.FindFirstObjectByType<PoseRecorder>();
-        if (motion == null) motion = Object.FindFirstObjectByType<MotionRecorder>();
+        if (driver == null)   driver   = Object.FindAnyObjectByType<HumanoidPoseDriver>();
+        if (vision == null)   vision   = Object.FindAnyObjectByType<VisionLauncher>();
+        if (feed == null)     feed     = Object.FindAnyObjectByType<CameraFeed>();
+        if (recorder == null) recorder = Object.FindAnyObjectByType<PoseRecorder>();
+        if (motion == null) motion = Object.FindAnyObjectByType<MotionRecorder>();
         if (sceneCamera == null) sceneCamera = Camera.main;
         ApplyStudioLook();
 
@@ -109,7 +109,7 @@ public class AppShell : MonoBehaviour
         // cannot draw on top of this one.
         if (driver != null) driver.showBuiltInGUI = false;
         if (recorder != null) recorder.showButton = false;
-        var legacy = Object.FindFirstObjectByType<AppUI>();
+        var legacy = Object.FindAnyObjectByType<AppUI>();
         if (legacy != null) legacy.enabled = false;
 
         // The shell owns the countdown length, so Calibrate and Record agree.
@@ -153,7 +153,7 @@ public class AppShell : MonoBehaviour
 
     static void EnsureEventSystem()
     {
-        if (Object.FindFirstObjectByType<EventSystem>() != null) return;
+        if (Object.FindAnyObjectByType<EventSystem>() != null) return;
         var go = new GameObject("EventSystem");
         go.AddComponent<EventSystem>();
         // New Input System: this module, not StandaloneInputModule.
