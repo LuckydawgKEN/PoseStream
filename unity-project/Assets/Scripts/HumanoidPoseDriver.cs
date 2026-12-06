@@ -31,6 +31,20 @@ public class HumanoidPoseDriver : MonoBehaviour
     [Tooltip("Drive hips->knee->ankle->foot from the pose stream. Needs your legs visible in the camera frame.")]
     public bool driveLegs = true;
 
+    [Header("Hands (v0.21)")]
+    [Tooltip("Drive fingers relative to the PALM: no calibration needed, and a bad first detection can no longer skew every finger. Off = the original first-sight rest-pose method.")]
+    public bool palmRelativeFingers = true;
+    [Tooltip("Turn the wrist (hand bone) to match your palm whenever the hand is detected.")]
+    public bool driveWrist = true;
+    [Range(1f, 30f)] public float fingerSmooth = 14f;
+    [Tooltip("Most the wrist may bend away from its rest pose, in degrees. Stops a bad detection snapping the wrist.")]
+    public float maxWristAngle = 75f;
+    [Tooltip("Most a finger segment may bend away from the avatar's relaxed pose, in degrees.")]
+    public float maxFingerAngle = 110f;
+    [Tooltip("Seconds without a hand before its fingers relax back to the idle pose.")]
+    public float handLostRelaxAfter = 0.4f;
+    [Range(0.5f, 20f)] public float relaxSpeed = 4f;
+
     [Header("Root motion (whole body travels with you)")]
     [Tooltip("Move the whole avatar as you move around, instead of pinning the hips in one spot.")]
     public bool driveRoot = true;
@@ -100,6 +114,28 @@ public class HumanoidPoseDriver : MonoBehaviour
     readonly List<Seg> lhandSegs = new List<Seg>();
     readonly List<Seg> rhandSegs = new List<Seg>();
 
+    // ---- palm-relative hands (v0.21) ----
+    // Each finger segment stores its rest rotation and rest direction in the
+    // HAND BONE's space, plus the avatar's palm basis in that space. A human
+    // finger direction is expressed in the human palm basis, carried into the
+    // avatar palm basis, and the segment is swung to point that way. Nothing
+    // depends on when the hand was first seen or on how the wrist is rolled.
+    class FSeg { public Transform bone; public int a, b; public Quaternion restLocal; public Vector3 restDirHB; }
+    class HandRig
+    {
+        public Transform hand;
+        public readonly List<FSeg> segs = new List<FSeg>();
+        public Quaternion basisLocal = Quaternion.identity;   // avatar palm basis, hand-bone space
+        public Quaternion handRestLocal = Quaternion.identity;
+        public float lastSeen = -999f;
+        public bool ok;
+    }
+    HandRig lRig, rRig;
+    // Rotation taking the AVATAR's torso frame to YOUR torso frame, captured at
+    // calibration. Needed only for the wrist, which is driven absolutely.
+    Quaternion torsoOffset = Quaternion.identity;
+    bool torsoOffsetSet;
+
     // head + spine are driven from computed midpoints, handled specially
     Transform head, spine;
     Quaternion headRest, spineRest;
@@ -151,7 +187,11 @@ public class HumanoidPoseDriver : MonoBehaviour
             AddSeg(legSegs, HumanBodyBones.RightLowerLeg, 26, 28);
             AddSeg(legSegs, HumanBodyBones.RightFoot,     28, 32);
         }
-        if (driveFingers) BuildFingers();
+        if (driveFingers)
+        {
+            if (palmRelativeFingers) { lRig = BuildPalmRig(true); rRig = BuildPalmRig(false); }
+            else BuildFingers();
+        }
 
         Debug.Log($"HumanoidPoseDriver listening on {port}. Stand in T-pose facing the camera, press C to calibrate.");
     }
@@ -192,6 +232,119 @@ public class HumanoidPoseDriver : MonoBehaviour
                 AddSeg(lhandSegs, L[f][j], chain[f][j], chain[f][j + 1]);
                 AddSeg(rhandSegs, R[f][j], chain[f][j], chain[f][j + 1]);
             }
+    }
+
+    static readonly int[][] FingerChain = {
+        new[]{1,2,3,4}, new[]{5,6,7,8}, new[]{9,10,11,12}, new[]{13,14,15,16}, new[]{17,18,19,20} };
+    static readonly string[] FingerNames = { "Thumb", "Index", "Middle", "Ring", "Little" };
+    static readonly string[] FingerParts = { "Proximal", "Intermediate", "Distal" };
+
+    // Palm basis: forward along the middle finger's metacarpal, "up" = palm
+    // normal from (forward x index->little). Built the same way for the human
+    // hand and for the avatar, so the two line up anatomically.
+    static Quaternion PalmBasis(Vector3 fwd, Vector3 across)
+    {
+        Vector3 n = Vector3.Cross(fwd, across);
+        if (fwd.sqrMagnitude < 1e-12f || n.sqrMagnitude < 1e-12f) return Quaternion.identity;
+        return Quaternion.LookRotation(fwd.normalized, n.normalized);
+    }
+
+    HandRig BuildPalmRig(bool left)
+    {
+        var r = new HandRig();
+        string side = left ? "Left" : "Right";
+        Transform Bone(string n) => anim.GetBoneTransform((HumanBodyBones)Enum.Parse(typeof(HumanBodyBones), side + n));
+        r.hand = Bone("Hand");
+        Transform idx = Bone("IndexProximal"), mid = Bone("MiddleProximal"), lit = Bone("LittleProximal");
+        if (r.hand == null || idx == null || mid == null || lit == null) return r;
+
+        Quaternion inv = Quaternion.Inverse(r.hand.rotation);
+        r.basisLocal = PalmBasis(inv * (mid.position - r.hand.position), inv * (idx.position - lit.position));
+        r.handRestLocal = r.hand.localRotation;
+        for (int f = 0; f < 5; f++)
+            for (int j = 0; j < 3; j++)
+            {
+                Transform bone = Bone(FingerNames[f] + FingerParts[j]);
+                if (bone == null) continue;
+                Vector3 dirW = Vector3.zero;
+                if (j < 2)
+                {
+                    Transform next = Bone(FingerNames[f] + FingerParts[j + 1]);
+                    if (next != null) dirW = next.position - bone.position;
+                }
+                else if (bone.childCount > 0) dirW = bone.GetChild(0).position - bone.position;   // Mixamo "...4" tip
+                else if (bone.parent != null) dirW = bone.position - bone.parent.position;
+                if (dirW.sqrMagnitude < 1e-10f) continue;
+                r.segs.Add(new FSeg { bone = bone, a = FingerChain[f][j], b = FingerChain[f][j + 1],
+                                      restLocal = inv * bone.rotation, restDirHB = (inv * dirW).normalized });
+            }
+        r.ok = r.segs.Count > 0;
+        if (!r.ok) Debug.LogWarning("PoseDriver: no finger bones found for " + side + " hand");
+        return r;
+    }
+
+    void ApplyPalmHand(HandRig r, LM[] h, float dt)
+    {
+        if (r == null || !r.ok) return;
+        bool seen = h != null && h.Length >= 21;
+        if (seen)
+        {
+            // human palm basis, from wrist(0), index MCP(5), middle MCP(9), pinky MCP(17)
+            Quaternion bh = PalmBasis(V(h[9]) - V(h[0]), V(h[5]) - V(h[17]));
+            float k = Mathf.Clamp01(dt * fingerSmooth);
+
+            if (driveWrist && torsoOffsetSet)
+            {
+                // want: hand.rotation * basisLocal == inverse(torsoOffset) * bh
+                Quaternion targetW = Quaternion.Inverse(torsoOffset) * bh * Quaternion.Inverse(r.basisLocal);
+                Quaternion parentRot = r.hand.parent != null ? r.hand.parent.rotation : Quaternion.identity;
+                Quaternion targetLocal = Quaternion.Inverse(parentRot) * targetW;
+                targetLocal = Quaternion.RotateTowards(r.handRestLocal, targetLocal, maxWristAngle);
+                r.hand.localRotation = Quaternion.Slerp(r.hand.localRotation, targetLocal, k);
+            }
+
+            Quaternion toHandSpace = r.basisLocal * Quaternion.Inverse(bh);
+            foreach (var s in r.segs)
+            {
+                Vector3 d = V(h[s.b]) - V(h[s.a]);
+                if (d.sqrMagnitude < 1e-10f) continue;
+                Quaternion swing = Quaternion.FromToRotation(s.restDirHB, toHandSpace * d.normalized);
+                swing = Quaternion.RotateTowards(Quaternion.identity, swing, maxFingerAngle);
+                s.bone.rotation = Quaternion.Slerp(s.bone.rotation, r.hand.rotation * (swing * s.restLocal), k);
+            }
+            r.lastSeen = Time.time;
+        }
+        else if (Time.time - r.lastSeen > handLostRelaxAfter)
+        {
+            // hand gone: ease back to the idle pose instead of freezing mid-gesture
+            float k = Mathf.Clamp01(dt * relaxSpeed);
+            if (driveWrist) r.hand.localRotation = Quaternion.Slerp(r.hand.localRotation, r.handRestLocal, k);
+            foreach (var s in r.segs)
+                s.bone.rotation = Quaternion.Slerp(s.bone.rotation, r.hand.rotation * s.restLocal, k);
+        }
+    }
+
+    // Torso frame from left/right shoulder and hip/neck midpoints (same recipe
+    // for you and for the avatar).
+    static Quaternion TorsoFrame(Vector3 lSh, Vector3 rSh, Vector3 hipMid)
+    {
+        Vector3 up = (lSh + rSh) * 0.5f - hipMid;
+        Vector3 across = lSh - rSh;
+        Vector3 fwd = Vector3.Cross(across, up);
+        if (fwd.sqrMagnitude < 1e-12f || up.sqrMagnitude < 1e-12f) return Quaternion.identity;
+        return Quaternion.LookRotation(fwd.normalized, up.normalized);
+    }
+
+    void CaptureTorsoOffset(Packet p)
+    {
+        Transform la = anim.GetBoneTransform(HumanBodyBones.LeftUpperArm);
+        Transform ra = anim.GetBoneTransform(HumanBodyBones.RightUpperArm);
+        Transform hips = anim.GetBoneTransform(HumanBodyBones.Hips);
+        if (la == null || ra == null || hips == null) return;
+        Quaternion avatar = TorsoFrame(la.position, ra.position, hips.position);
+        Quaternion user = TorsoFrame(V(p.pose[11]), V(p.pose[12]), (V(p.pose[23]) + V(p.pose[24])) * 0.5f);
+        torsoOffset = user * Quaternion.Inverse(avatar);
+        torsoOffsetSet = true;
     }
 
     // -------------------------------------------------- networking
@@ -291,8 +444,16 @@ public class HumanoidPoseDriver : MonoBehaviour
 
         if (driveFingers)
         {
-            ApplyHand(lhandSegs, p.lhand);
-            ApplyHand(rhandSegs, p.rhand);
+            if (palmRelativeFingers)
+            {
+                ApplyPalmHand(lRig, p.lhand, Time.deltaTime);
+                ApplyPalmHand(rRig, p.rhand, Time.deltaTime);
+            }
+            else
+            {
+                ApplyHand(lhandSegs, p.lhand);
+                ApplyHand(rhandSegs, p.rhand);
+            }
         }
 
         // ---------------- GROUND LOCK ----------------
@@ -373,6 +534,7 @@ public class HumanoidPoseDriver : MonoBehaviour
             rootStartPos = transform.position;
             rootRestSet = true;
         }
+        CaptureTorsoOffset(p);
         calibrated = true;
         Debug.Log("Calibrated. Move around!");
     }
