@@ -5,6 +5,13 @@ clip, GPU vs CPU, against PoseStream's MediaPipe numbers.
     .venv-rtm/Scripts/python.exe bench_rtm.py <clip.mp4> <mode> <device> [frames]
 mode: performance | balanced | lightweight     device: cuda | tensorrt | cpu
 """
+import os as _os, sys as _sys, glob as _glob
+# cuDNN loads its sub-libraries (engines, nvrtc) through the normal DLL search
+# path, which does not include the pip-installed nvidia/*/bin folders on
+# Windows -> CUDNN_STATUS_SUBLIBRARY_LOADING_FAILED. Put them on it.
+for _d in _glob.glob(_os.path.join(_sys.prefix, "Lib", "site-packages", "nvidia", "*", "bin")):
+    _os.add_dll_directory(_d)
+    _os.environ["PATH"] = _d + _os.pathsep + _os.environ["PATH"]
 import sys
 import time
 import numpy as np

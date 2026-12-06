@@ -86,3 +86,4 @@ gpu-experiments/.venv-*/
 gpu-experiments/InstantHMR/
 gpu-experiments/*.jsonl
 research_notes/
+PoseStream_v0.23.0/

@@ -8,6 +8,13 @@ Person boxes come from MediaPipe pose (CPU) on the same frame -- InstantHMR's
 own RF-DETR detector needs PyTorch and is the slow stage anyway (~27 ms).
 The timing reported is InstantHMR alone.
 """
+import os as _os, sys as _sys, glob as _glob
+# cuDNN loads its sub-libraries (engines, nvrtc) through the normal DLL search
+# path, which does not include the pip-installed nvidia/*/bin folders on
+# Windows -> CUDNN_STATUS_SUBLIBRARY_LOADING_FAILED. Put them on it.
+for _d in _glob.glob(_os.path.join(_sys.prefix, "Lib", "site-packages", "nvidia", "*", "bin")):
+    _os.add_dll_directory(_d)
+    _os.environ["PATH"] = _d + _os.pathsep + _os.environ["PATH"]
 import json
 import os
 import sys
@@ -61,7 +68,15 @@ if filt != "none":
         print("filters available:", [c.__name__ for c in cls])
     except Exception as e:
         print("no smoothing module:", e)
-hmr = InstantHMR(resolve_model(model, fit=fit), device=device)
+from instanthmr.smoothing import PoseFilter
+hmr = InstantHMR(resolve_model(model, fit=fit), device=device,
+                 pose_filter=PoseFilter("one-euro") if filt in ("one-euro", "both") else None)
+# optionally the SAME One Euro filter PoseStream applies to MediaPipe (pose_sender.py)
+sys.path.insert(0, os.path.join(HERE, "..", "python", "src"))
+from one_euro import OneEuroFilter
+oe_body = OneEuroFilter(min_cutoff=0.8, beta=0.4) if filt in ("ours", "both") else None
+oe_l = OneEuroFilter(min_cutoff=1.2, beta=0.6) if oe_body else None
+oe_r = OneEuroFilter(min_cutoff=1.2, beta=0.6) if oe_body else None
 print("InstantHMR provider:", hmr.provider)
 pose = vision.PoseLandmarker.create_from_options(vision.PoseLandmarkerOptions(
     base_options=mp_python.BaseOptions(model_asset_path=os.path.join(HERE, "..", "python", "models", "pose_landmarker_full.task")),
@@ -102,6 +117,12 @@ with open(out_path, "w", encoding="utf-8") as f:
         sh_w = float(np.hypot((j2[5][0] - j2[6][0]) / W, (j2[5][1] - j2[6][1]) / H))
         lh = j3[L_HAND] - j3[L_HAND].mean(axis=0)
         rh = j3[R_HAND] - j3[R_HAND].mean(axis=0)
+        if oe_body is not None:
+            now = i / 30.0
+            body = oe_body(body.reshape(-1), now).reshape(-1, 3)
+            neck = (body[11] + body[12]) / 2.0
+            lh = oe_l(lh.reshape(-1), now).reshape(-1, 3)
+            rh = oe_r(rh.reshape(-1), now).reshape(-1, 3)
         pkt = {"t": int(i * 33), "pose": objs(body, 0.95),
                "neck": {"x": round(float(neck[0]), 4), "y": round(float(neck[1]), 4), "z": round(float(neck[2]), 4)},
                "root": {"x": round(hip2[0] / W, 4), "y": round(hip2[1] / H, 4), "s": round(sh_w, 4)},
