@@ -82,7 +82,7 @@ for _a in sys.argv[1:]:
         continue
     _tokens.append(_a)
 
-_FLAGS  = ("nowindow", "nopreview", "fullhands")
+_FLAGS  = ("nowindow", "nopreview", "fullhands", "lite", "full")
 _is_res = lambda t: re.fullmatch(r"\d+x\d+", t.lower()) is not None
 _known  = lambda t: (t.lower() in ("split", "holistic") or t.lower() in _FLAGS
                      or _is_res(t) or t.isdigit())
@@ -208,7 +208,15 @@ HAND_EVERY = 3        # split mode: refresh hands every N frames; reuse in betwe
 
 pose_lm = None
 if BACKEND == "split":
-    POSE_MODEL = res("models", "pose_landmarker_lite.task")
+    # Body model: "full" by default (v0.22). Measured 26.8 ms vs lite 20.4 ms on
+    # this laptop, and it runs in parallel with the hand crops, so the frame
+    # rate holds; it is noticeably better on depth and feet. "lite" forces the
+    # old model.  (MediaPipe has no GPU delegate on Windows -- tested.)
+    _pm = "lite" if "lite" in ARG_FLAGS else "full"
+    POSE_MODEL = res("models", f"pose_landmarker_{_pm}.task")
+    if not os.path.exists(POSE_MODEL):
+        POSE_MODEL = res("models", "pose_landmarker_lite.task"); _pm = "lite"
+    print(f"body model: pose_landmarker_{_pm}")
     if not os.path.exists(POSE_MODEL):
         print("pose_landmarker_lite.task missing -> falling back to holistic")
         BACKEND = "holistic"

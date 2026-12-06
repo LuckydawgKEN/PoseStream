@@ -59,6 +59,24 @@ public class HumanoidPoseDriver : MonoBehaviour
     [Tooltip("Fastest the wrist may turn, degrees per second.")]
     public float maxWristSpeed = 360f;
 
+    [Header("Feet (v0.22)")]
+    [Tooltip("Keep a planted foot flat at its standing angle. Toe landmarks are the least reliable thing the body model tracks (confidence ~0.3-0.5 from a webcam) and steering a standing foot with them made the avatar stand on tiptoe.")]
+    public bool flatFeetWhenPlanted = true;
+    [Tooltip("A foot counts as lifted when its ankle is this much higher than the other ankle, metres. Only then does it follow the toe data.")]
+    public float footLiftHeight = 0.08f;
+    [Tooltip("Ankle and toe confidence needed to follow the toe data on a lifted foot. Below it the foot follows the shin rigidly.")]
+    [Range(0f, 1f)] public float footMinVisibility = 0.7f;
+
+    [Header("Body collision (v0.22)")]
+    [Tooltip("Stop elbows and hands passing through the torso and head. Your torso and the avatar's differ in shape, so crossed arms that rest on yours went straight through his.")]
+    public bool armBodyCollision = true;
+    [Tooltip("Torso half-width, and depth in FRONT of / BEHIND the spine, as fractions of shoulder width. Measured from the YBot mesh: the spine sits toward the back, so the body extends 0.14-0.18 m in front of it.")]
+    public float torsoHalfWidth = 0.42f, torsoHalfDepth = 0.46f, torsoBackDepth = 0.40f;
+    [Tooltip("Extra clearance for the hand, metres.")]
+    public float handClearance = 0.035f;
+    [Tooltip("Head sphere radius, metres.")]
+    public float headRadius = 0.13f;
+
     [Header("Root motion (whole body travels with you)")]
     [Tooltip("Move the whole avatar as you move around, instead of pinning the hips in one spot.")]
     public bool driveRoot = true;
@@ -380,6 +398,111 @@ public class HumanoidPoseDriver : MonoBehaviour
         }
     }
 
+    // ---------------------------------------------------------------- feet
+    void ApplyFoot(Seg foot, Packet p)
+    {
+        int ankle = foot.a, otherAnkle = foot.a == 27 ? 28 : 27;
+        bool lifted = V(p.pose[ankle]).y - V(p.pose[otherAnkle]).y > footLiftHeight;
+        float vis = Mathf.Min(p.pose[foot.a].v, p.pose[foot.b].v);
+        if (lifted && vis >= footMinVisibility)
+        {   // a raised, clearly seen foot: follow the data (kicks, steps)
+            Apply(foot.bone, foot.restDir, V(p.pose[foot.b]) - V(p.pose[foot.a]), foot.restRot);
+            return;
+        }
+        Quaternion target = foot.restRot;            // planted: flat, as calibrated
+        if (lifted)
+        {   // raised but poorly seen: ride rigidly on the shin
+            foreach (var shin in legSegs)
+                if (shin.b == foot.a)
+                {
+                    Vector3 cur = V(p.pose[shin.b]) - V(p.pose[shin.a]);
+                    if (cur.sqrMagnitude > 1e-8f)
+                        target = Quaternion.FromToRotation(shin.restDir, cur.normalized) * foot.restRot;
+                    break;
+                }
+        }
+        foot.bone.rotation = Quaternion.Slerp(foot.bone.rotation, target, frameDt * smooth);
+    }
+
+    // ------------------------------------------------------- body collision
+    Transform cHips, cChest, cHead, cLUp, cLLow, cLHand, cRUp, cRLow, cRHand;
+    float shoulderWidth;
+
+    void CacheCollisionBones()
+    {
+        cHips = anim.GetBoneTransform(HumanBodyBones.Hips);
+        cChest = anim.GetBoneTransform(HumanBodyBones.UpperChest) ?? anim.GetBoneTransform(HumanBodyBones.Chest);
+        cHead = anim.GetBoneTransform(HumanBodyBones.Head);
+        cLUp = anim.GetBoneTransform(HumanBodyBones.LeftUpperArm);  cRUp = anim.GetBoneTransform(HumanBodyBones.RightUpperArm);
+        cLLow = anim.GetBoneTransform(HumanBodyBones.LeftLowerArm); cRLow = anim.GetBoneTransform(HumanBodyBones.RightLowerArm);
+        cLHand = anim.GetBoneTransform(HumanBodyBones.LeftHand);    cRHand = anim.GetBoneTransform(HumanBodyBones.RightHand);
+        if (cLUp != null && cRUp != null) shoulderWidth = Vector3.Distance(cLUp.position, cRUp.position);
+    }
+
+    void ResolveArmCollisions()
+    {
+        if (cHips == null) CacheCollisionBones();
+        if (cHips == null || cChest == null || cLUp == null || cRUp == null || shoulderWidth < 1e-4f) return;
+        // torso frame from the CURRENT pose
+        Vector3 bottom = cHips.position, top = cChest.position;
+        Vector3 up = (top - bottom).normalized;
+        Vector3 lat = Vector3.ProjectOnPlane(cLUp.position - cRUp.position, up).normalized;
+        Vector3 fwd = Vector3.Cross(lat, up);
+        // the avatar faces the camera: make "forward" point at it
+        Camera cam = Camera.main;
+        if (cam != null && Vector3.Dot(fwd, cam.transform.position - top) < 0f) fwd = -fwd;
+        float rx = torsoHalfWidth * shoulderWidth, rz = torsoHalfDepth * shoulderWidth, rzb = torsoBackDepth * shoulderWidth;
+
+        foreach (var arm in new[] { (cLUp, cLLow, cLHand), (cRUp, cRLow, cRHand) })
+        {
+            if (arm.Item1 == null || arm.Item2 == null || arm.Item3 == null) continue;
+            PushOutOfTorso(arm.Item1, arm.Item2.position, bottom, top, up, lat, fwd, rx, rz, rzb);              // elbow
+            PushOutOfTorso(arm.Item2, arm.Item3.position, bottom, top, up, lat, fwd, rx + handClearance, rz + handClearance, rzb + handClearance); // wrist
+            // With arms crossed the elbow is outside one side and the wrist the
+            // other, while the MIDDLE of the forearm goes through the belly.
+            // Clear points along the forearm by swinging the whole arm.
+            for (int k = 1; k <= 3; k++)
+            {
+                Vector3 mid = Vector3.Lerp(arm.Item2.position, arm.Item3.position, k * 0.25f);
+                PushOutOfTorso(arm.Item1, mid, bottom, top, up, lat, fwd, rx, rz, rzb);
+            }
+            if (cHead != null)
+            {
+                PushOutOfSphere(arm.Item2, arm.Item3.position, cHead.position, headRadius + handClearance);
+                PushOutOfSphere(arm.Item1, arm.Item2.position, cHead.position, headRadius);
+            }
+        }
+    }
+
+    // Rotate `pivot` so point `pt` (a child joint) leaves the elliptical torso
+    // column, by the smallest swing. Pushes outward from the spine axis, which
+    // for arms crossed in front means forward -- in front of the belly.
+    static void PushOutOfTorso(Transform pivot, Vector3 pt, Vector3 bottom, Vector3 top, Vector3 up,
+                               Vector3 lat, Vector3 fwd, float rx, float rzFront, float rzBack)
+    {
+        float h = Vector3.Dot(pt - bottom, up), len = Vector3.Dot(top - bottom, up);
+        if (h < 0f || h > len) return;
+        Vector3 c = bottom + up * h;
+        float x = Vector3.Dot(pt - c, lat), z = Vector3.Dot(pt - c, fwd);
+        float rz = z >= 0f ? rzFront : rzBack;
+        float e = Mathf.Sqrt((x * x) / (rx * rx) + (z * z) / (rz * rz));
+        if (e >= 1f) return;
+        if (e < 1e-4f) { z = rzFront; x = 0f; e = 1f; }
+        Vector3 target = c + lat * (x / e) + fwd * (z / e);
+        Quaternion q = Quaternion.FromToRotation(pt - pivot.position, target - pivot.position);
+        pivot.rotation = q * pivot.rotation;
+    }
+
+    static void PushOutOfSphere(Transform pivot, Vector3 pt, Vector3 centre, float radius)
+    {
+        Vector3 d = pt - centre;
+        float dist = d.magnitude;
+        if (dist >= radius || dist < 1e-5f) return;
+        Vector3 target = centre + d / dist * radius;
+        Quaternion q = Quaternion.FromToRotation(pt - pivot.position, target - pivot.position);
+        pivot.rotation = q * pivot.rotation;
+    }
+
     // Is this arm hanging down (where the idle hand pose looks natural)?
     static bool ForearmHanging(HandRig r)
     {
@@ -459,6 +582,15 @@ public class HumanoidPoseDriver : MonoBehaviour
 
         if (calibAt > 0f && Time.time >= calibAt) { Calibrate(p); calibAt = 0f; }
         if (!calibrated) return;
+        ApplyPacket(p, Time.deltaTime);
+    }
+
+    // Everything one frame does with one packet. Separate from Update so the
+    // headless checks run exactly this code with a fixed time step.
+    float frameDt;
+    void ApplyPacket(Packet p, float dt)
+    {
+        frameDt = dt;
 
         // ---------------- ROOT MOTION ----------------
         // Move the WHOLE avatar so the hips travel with you instead of being
@@ -494,7 +626,7 @@ public class HumanoidPoseDriver : MonoBehaviour
             // of both targets and the planted foot never reached the floor.
             if (groundLock && ankleRestSet) rootTarget.y = transform.position.y;
             transform.position = Vector3.Lerp(transform.position, rootTarget,
-                                              Time.deltaTime * moveSmooth);
+                                              frameDt * moveSmooth);
         }
 
         if (driveArms)
@@ -503,7 +635,10 @@ public class HumanoidPoseDriver : MonoBehaviour
 
         if (driveLegs)
             foreach (var s in legSegs)
+            {
+                if (flatFeetWhenPlanted && (s.a == 27 || s.a == 28)) { ApplyFoot(s, p); continue; }
                 Apply(s.bone, s.restDir, (V(p.pose[s.b]) - V(p.pose[s.a])), s.restRot);
+            }
 
         if (driveHeadSpine && head != null)
         {
@@ -517,12 +652,15 @@ public class HumanoidPoseDriver : MonoBehaviour
             Apply(spine, spineRestDir, (nk - hip), spineRest);
         }
 
+        // after arms AND spine (the torso has to be where it ends up), before hands
+        if (armBodyCollision && driveArms) ResolveArmCollisions();
+
         if (driveFingers)
         {
             if (palmRelativeFingers)
             {
-                ApplyPalmHand(lRig, p.lhand, Time.deltaTime);
-                ApplyPalmHand(rRig, p.rhand, Time.deltaTime);
+                ApplyPalmHand(lRig, p.lhand, frameDt);
+                ApplyPalmHand(rRig, p.rhand, frameDt);
             }
             else
             {
@@ -542,7 +680,7 @@ public class HumanoidPoseDriver : MonoBehaviour
             float desired = groundY + ankleRestHeight;
             float delta   = desired - lowest;
             Vector3 pos = transform.position;
-            pos.y += delta * Mathf.Clamp01(Time.deltaTime * groundSnap);
+            pos.y += delta * Mathf.Clamp01(frameDt * groundSnap);
             transform.position = pos;
         }
     }
@@ -575,7 +713,7 @@ public class HumanoidPoseDriver : MonoBehaviour
     {
         if (curDir.sqrMagnitude < 1e-8f) return;
         Quaternion target = Quaternion.FromToRotation(restDir, curDir.normalized) * restRot;
-        bone.rotation = Quaternion.Slerp(bone.rotation, target, Time.deltaTime * smooth);
+        bone.rotation = Quaternion.Slerp(bone.rotation, target, frameDt * smooth);
     }
 
     // capture the rest pose: current bone rotations + current limb directions

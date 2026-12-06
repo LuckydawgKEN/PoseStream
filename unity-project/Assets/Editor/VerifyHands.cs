@@ -61,6 +61,7 @@ public static class VerifyHands
         var apply = T.GetMethod("ApplyPalmHand", F);
         var calibrate = T.GetMethod("Calibrate", F);
         if (Arg("-smooth") != null) { Smoothness(drv, T, packetT, path, lRig, rRig, apply, calibrate); return; }
+        if (Arg("-replay") != null) { Replay(drv, T, packetT, path, calibrate, renderDir, renderAt, Arg("-replay")); return; }
 
         // avatar rest-pose palm-side signs, before anything is driven
         float restL = AvatarCurl(lRig), restR = AvatarCurl(rRig);
@@ -326,6 +327,69 @@ public static class VerifyHands
         int n = steps.Count;
         Debug.Log($"###SMOOTH### mode={Arg("-smooth")} wrist deg/frame: p50={steps[n / 2]:F2} p95={steps[(int)(n * .95f)]:F2} " +
                   $"p99={steps[(int)(n * .99f)]:F2} max={steps[n - 1]:F1} frames>10deg={steps.FindAll(x => x > 10).Count} frames>15deg={steps.FindAll(x => x > 15).Count}");
+    }
+
+    // Full real-time replay through the driver's own per-frame code (ApplyPacket):
+    // arms, spine, feet, collision, hands, root motion, ground lock.
+    //   -set name=value,name=value   toggles public driver fields for A/B runs
+    static void Replay(HumanoidPoseDriver drv, Type T, Type packetT, string path, MethodInfo calibrate,
+                       string renderDir, System.Collections.Generic.HashSet<int> renderAt, string tag)
+    {
+        foreach (var kv in (Arg("-set") ?? "").Split(','))
+        {
+            var parts = kv.Split('=');
+            if (parts.Length != 2) continue;
+            var f = T.GetField(parts[0]);
+            if (f == null) { Debug.LogError("###REPLAY### no field " + parts[0]); continue; }
+            f.SetValue(drv, Convert.ChangeType(parts[1], f.FieldType, System.Globalization.CultureInfo.InvariantCulture));
+        }
+        var applyPacket = T.GetMethod("ApplyPacket", F);
+        var anim = drv.GetComponent<Animator>();
+        Transform hips = anim.GetBoneTransform(HumanBodyBones.Hips);
+        Transform chest = anim.GetBoneTransform(HumanBodyBones.UpperChest) ?? anim.GetBoneTransform(HumanBodyBones.Chest);
+        Transform lu = anim.GetBoneTransform(HumanBodyBones.LeftUpperArm), ru = anim.GetBoneTransform(HumanBodyBones.RightUpperArm);
+        var joints = new[] { anim.GetBoneTransform(HumanBodyBones.LeftLowerArm), anim.GetBoneTransform(HumanBodyBones.RightLowerArm),
+                             anim.GetBoneTransform(HumanBodyBones.LeftHand), anim.GetBoneTransform(HumanBodyBones.RightHand) };
+        Transform lf = anim.GetBoneTransform(HumanBodyBones.LeftFoot), rf = anim.GetBoneTransform(HumanBodyBones.RightFoot);
+        float sw = Vector3.Distance(lu.position, ru.position);
+        float rx = drv.torsoHalfWidth * sw, rzF = drv.torsoHalfDepth * sw, rzB = drv.torsoBackDepth * sw;
+        Camera cam0 = Camera.main;
+        Quaternion lfRest = Quaternion.identity, rfRest = Quaternion.identity;
+        int n = 0, inside = 0, frames = 0;
+        var footTilt = new System.Collections.Generic.List<float>();
+        bool cal = false;
+        foreach (string line in File.ReadLines(path))
+        {
+            if (string.IsNullOrWhiteSpace(line)) continue;
+            object p = JsonUtility.FromJson(line, packetT);
+            var pose = (Array)packetT.GetField("pose").GetValue(p);
+            if (pose == null || pose.Length < 33) { n++; continue; }
+            if (!cal) { calibrate.Invoke(drv, new[] { p }); cal = true; lfRest = lf.rotation; rfRest = rf.rotation; }
+            applyPacket.Invoke(drv, new object[] { p, 1f / 30f });
+            frames++;
+            // same elliptical torso test the driver uses (no clearance): is anything still inside?
+            Vector3 b = hips.position, t = chest.position, up = (t - b).normalized;
+            Vector3 lat = Vector3.ProjectOnPlane(lu.position - ru.position, up).normalized, fw = Vector3.Cross(lat, up);
+            if (cam0 != null && Vector3.Dot(fw, cam0.transform.position - t) < 0f) fw = -fw;
+            var pts = new System.Collections.Generic.List<Vector3>();
+            foreach (var j in joints) pts.Add(j.position);
+            for (int k = 1; k <= 3; k++) { pts.Add(Vector3.Lerp(joints[0].position, joints[2].position, k * .25f)); pts.Add(Vector3.Lerp(joints[1].position, joints[3].position, k * .25f)); }
+            foreach (var jp in pts)
+            {
+                float h = Vector3.Dot(jp - b, up);
+                if (h < 0 || h > Vector3.Dot(t - b, up)) continue;
+                Vector3 c = b + up * h; float x = Vector3.Dot(jp - c, lat), z = Vector3.Dot(jp - c, fw);
+                float rz = z >= 0 ? rzF : rzB;
+                if ((x * x) / (rx * rx) + (z * z) / (rz * rz) < 0.81f) { inside++; break; }   // >10% deep
+            }
+            float la = V(pose.GetValue(27)).y, ra = V(pose.GetValue(28)).y;
+            if (Mathf.Abs(la - ra) < 0.05f) { footTilt.Add(Quaternion.Angle(lf.rotation, lfRest)); footTilt.Add(Quaternion.Angle(rf.rotation, rfRest)); }
+            if (renderDir != null && renderAt.Contains(n)) Render(drv, renderDir, n, tag);
+            n++;
+        }
+        footTilt.Sort();
+        Debug.Log($"###REPLAY### {tag}: frames={frames} arm-in-torso frames={inside} ({100f * inside / Math.Max(frames, 1):F1}%) " +
+                  $"planted-foot tilt from standing deg: median={(footTilt.Count > 0 ? footTilt[footTilt.Count / 2] : 0):F1} p90={(footTilt.Count > 0 ? footTilt[(int)(footTilt.Count * .9f)] : 0):F1}");
     }
 
     static float WristBend(object rig)
