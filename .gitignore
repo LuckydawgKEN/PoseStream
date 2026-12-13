@@ -91,3 +91,12 @@ PoseStream_v0.24.0/
 python/dist312/
 python/build312/
 PoseStream_v0.24.1/
+
+# The demo game's regenerable Unity folders, when it is opened in place
+game-project/Library/
+game-project/Temp/
+game-project/Logs/
+game-project/UserSettings/
+
+# GPU benchmark run logs
+gpu-experiments/*.log
